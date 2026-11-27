@@ -1,7 +1,7 @@
 name: build
 
-on: [push, pull_request]
-
+# Manual only: this port cannot be fully built without code generated from the player's ISO.
+on: workflow_dispatch
 jobs:
   linux-gcc-clang:
     strategy:
