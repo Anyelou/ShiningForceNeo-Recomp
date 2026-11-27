@@ -1,0 +1,7 @@
+# Menu del titulo (texturas title_image02/03 de 0769.bin): ingles<TAB>espanol. Lo usa herramientas_texturas\titulo.ps1.
+continue	continuar
+new game	nueva partida
+Press START button	Pulsa el botón START
+option	opciones
+credit	créditos
+load	cargar

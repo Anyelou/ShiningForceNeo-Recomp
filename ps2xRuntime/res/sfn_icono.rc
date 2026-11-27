@@ -1,0 +1,4 @@
+// SFN (25-11): icono del ejecutable (diseno propio, generado con herramientas_release\icono\hacer_icono.ps1).
+// Se llama GLFW_ICON para que la ventana del juego (GLFW/raylib) y la barra de tareas usen el mismo icono;
+// al ser el primer grupo de iconos del exe, tambien es el que muestra el Explorador.
+GLFW_ICON ICON "sfn.ico"

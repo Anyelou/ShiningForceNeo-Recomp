@@ -1,0 +1,42 @@
+# Shining Force Neo PC: never commit anything from the game.
+# Build output and the ready-to-play game folder
+out/
+play/
+# Code generated from the ISO by plan_b/generate_from_iso.ps1 (it is the game code translated to C++)
+ps2xRuntime/src/runner/*.cpp
+!ps2xRuntime/src/runner/sfn_movie.cpp
+!ps2xRuntime/src/runner/sfn_overrides.cpp
+ps2xRuntime/src/lib/vu/rec/
+ps2xRuntime/src/lib/vu/rec2/
+ps2xRuntime/include/ps2_recompiled_functions.h
+ps2xRuntime/include/ps2_recompiled_stubs.h
+# Game data, save files, dumps and logs
+game/
+juego/
+game_es/
+juego_es/
+saves/
+partidas/
+mc0/
+mc1/
+*.iso
+*.ISO
+*.elf
+SLUS_212.06
+vu1code_*.bin
+gsvram_*.bin
+volcado_*
+*.log
+options.ini
+controller.ini
+opciones.ini
+mando.ini
+game_data.ini
+datos_juego.ini
+textures_hd/
+videos_hd/
+tools/bin/
+tools/work/
+imgui.ini
+*.pdb
+*.zip
