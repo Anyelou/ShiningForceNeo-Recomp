@@ -397,6 +397,29 @@ static void sfnCorregirInterfaz(GSPrimitiveBatch &b)
     // sfn_hud_grupo_viejo.txt: como antes.
     static const bool s_grupoViejo = [] { FILE *f = std::fopen("sfn_hud_grupo_viejo.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
     const SfnAncla anclaPropia = sfnAnclaPorZona(sx0, y0, sx1, y1, anchoP, altoP);
+    // SFN (28-11, PRUEBA, sfn_hud_grupo_solape.txt): entre los grupos que toca, el de mas superficie en comun en vez del
+    // mas reciente. En el dialogo con Mosby la pieza del visor (320,116)-(364,162) se unia al marco de arriba (anclado a
+    // la izquierda) y no al retrato (centrado): rectangulo oscuro. Sin el fichero, como siempre.
+    static const bool s_grupoSolape = [] { FILE *f = std::fopen("sfn_hud_grupo_solape.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
+    if (s_grupoSolape && !s_grupoViejo)
+    {
+        float mejorA = -1.0f;
+        for (auto it = s_gruposHud.rbegin(); it != s_gruposHud.rend(); ++it)
+        {
+            if (!(sx0 <= it->x1 + kHolgura && sx1 >= it->x0 - kHolgura && y0 <= it->y1 + kHolgura && y1 >= it->y0 - kHolgura))
+                continue;
+            if (it->ancla == SfnAncla::Centro && anclaPropia != SfnAncla::Centro && (sx1 < it->x0 || sx0 > it->x1 || y1 < it->y0 || y0 > it->y1))
+                continue;
+            const float w = std::min(sx1, it->x1) - std::max(sx0, it->x0), h = std::min(y1, it->y1) - std::max(y0, it->y0);
+            const float a = (w > 0.0f && h > 0.0f) ? w * h : 0.0f;
+            if (a > mejorA)
+            {
+                mejorA = a;
+                grupo = &*it;
+            }
+        }
+    }
+    else
     for (auto it = s_gruposHud.rbegin(); it != s_gruposHud.rend(); ++it)
         if (sx0 <= it->x1 + kHolgura && sx1 >= it->x0 - kHolgura && y0 <= it->y1 + kHolgura && y1 >= it->y0 - kHolgura)
         {
@@ -509,12 +532,46 @@ static void sfnCorregirInterfaz(GSPrimitiveBatch &b)
     // el arco verde del anillo del companero (borde izquierdo de la cara, la columna 127 del atlas es negra opaca). Un
     // borde compartido por dos piezas se redondea igual en las dos, asi que no se abren huecos.
     const bool rectangulo = b.state.prim.type == GS_PRIM_SPRITE;
-    for (uint32_t i = 0; i < b.vertexCount && i < 3u; ++i)
+    // SFN (28-11): al redondear cada rectangulo por separado, su textura se corria hasta medio pixel del juego. Los
+    // retratos de los dialogos son una cara con ojos y boca animados dibujados encima: quedaban desplazados respecto a
+    // la cara (cortes visibles alrededor de ojos y boca, ~3 px a x3). Ahora la coordenada de textura se corrige en lo
+    // mismo que se movio el borde, sin salir de su rango (para no volver a mezclar la columna del otro lado del atlas).
+    // sfn_hud_redondeo_viejo.txt: como antes.
+    // 28-11 (dia): los cortes siguen igual en 4:3 y a resolucion nativa: no venian de aqui. Queda solo como prueba,
+    // con sfn_hud_redondeo_textura.txt; sin el fichero, como antes.
+    static const bool s_redondeoTextura = [] { FILE *f = std::fopen("sfn_hud_redondeo_textura.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
+    if (rectangulo && b.vertexCount >= 2u && b.state.prim.tme && s_redondeoTextura)
     {
-        b.vertices[i].x = sfnAnclarX(b.vertices[i].x, ancla, izq, der);
-        if (rectangulo)
-            b.vertices[i].x = std::round(b.vertices[i].x);
+        GSVertex &a = b.vertices[0], &z = b.vertices[1];
+        const float fa = sfnAnclarX(a.x, ancla, izq, der), fz = sfnAnclarX(z.x, ancla, izq, der);
+        const float ra = std::round(fa), rz = std::round(fz);
+        if (std::fabs(fz - fa) > 0.5f)
+        {
+            if (b.state.prim.fst)
+            {
+                const float ua = static_cast<float>(a.u), uz = static_cast<float>(z.u);
+                const float k = (uz - ua) / (fz - fa), lo = std::min(ua, uz), hi = std::max(ua, uz);
+                a.u = static_cast<uint16_t>(std::lround(std::clamp(ua + (ra - fa) * k, lo, hi)));
+                z.u = static_cast<uint16_t>(std::lround(std::clamp(uz + (rz - fz) * k, lo, hi)));
+            }
+            else
+            {
+                const float k = (z.s - a.s) / (fz - fa), lo = std::min(a.s, z.s), hi = std::max(a.s, z.s);
+                const float sa = std::clamp(a.s + (ra - fa) * k, lo, hi), sz = std::clamp(z.s + (rz - fz) * k, lo, hi);
+                a.s = sa;
+                z.s = sz;
+            }
+        }
+        a.x = ra;
+        z.x = rz;
     }
+    else
+        for (uint32_t i = 0; i < b.vertexCount && i < 3u; ++i)
+        {
+            b.vertices[i].x = sfnAnclarX(b.vertices[i].x, ancla, izq, der);
+            if (rectangulo)
+                b.vertices[i].x = std::round(b.vertices[i].x);
+        }
     if (!recorteCompleto)
     {
         // El recorte (lo lleno de las barras) se mueve con la pieza.

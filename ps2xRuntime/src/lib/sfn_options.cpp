@@ -75,7 +75,9 @@ namespace
         o.pantalla = std::clamp(o.pantalla, 0, 1);
         o.proporcion = std::clamp(o.proporcion, 0, 4);
         o.filtro = std::clamp(o.filtro, 0, 4);
-        o.resolucion = std::clamp(o.resolucion, 0, 3);
+        // SFN (28-11): x4 quitado a peticion del usuario (se ve mal; vuelve en una version futura). Un options.ini con
+        // x4 pasa a x3. El GS sigue admitiendo x4: para volver a ponerlo, subir este limite a 3 y anadir la fila del menu.
+        o.resolucion = std::clamp(o.resolucion, 0, 2);
         o.fotogramas = std::clamp(o.fotogramas, 0, 1); // SFN 23-11: "60 dibujados" (2) quitado a peticion del usuario (al andar bajaba a 30); 60r -> 60
         o.mostrarFps = std::clamp(o.mostrarFps, 0, 1);
         o.saltarVideos = std::clamp(o.saltarVideos, 0, 1);
@@ -385,7 +387,7 @@ namespace
                      {"Pantalla completa sin bordes (también con F11). La ventana se puede agrandar o maximizar.",
                       "Borderless fullscreen (also with F11). The window can be resized or maximized."}});
         f.push_back({1, {"Resolución interna", "Internal resolution"}, &g_op.resolucion,
-                     {{"Nativa (512x416)", "Native (512x416)"}, {"x2 (1024x832)", "x2 (1024x832)"}, {"x3 (1536x1248)", "x3 (1536x1248)"}, {"x4 (2048x1664)", "x4 (2048x1664)"}},
+                     {{"Nativa (512x416)", "Native (512x416)"}, {"x2 (1024x832)", "x2 (1024x832)"}, {"x3 (1536x1248)", "x3 (1536x1248)"}}, // SFN 28-11: x4 quitado (ver normalizar)
                      {"El juego se dibuja a más resolución: bordes y texturas más finos, también en los efectos. Cuanto más alta, más trabajo para la tarjeta gráfica.",
                       "The game is drawn at a higher resolution: finer edges and textures, effects included. The higher it is, the more work for the graphics card."}});
         f.push_back({1, {"Proporción", "Aspect ratio"}, &g_op.proporcion,
@@ -2021,6 +2023,16 @@ namespace
         {
             if (!IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))
                 ToggleBorderlessWindowed();
+            // SFN (28-11): tearing en pantalla completa (PC limpio del usuario). Sin vsync (ver sfnOpcionesAplicar), una
+            // ventana que cubre el monitor exactamente pasa a "volteo independiente" (sin el compositor de Windows) y se
+            // ve el corte de imagen. Una fila mas alta que el monitor la deja en el compositor: sin tearing y sin esperar
+            // a la sincronia vertical. sfn_completa_exacta.txt = como antes.
+            if (!existe("sfn_completa_exacta.txt"))
+            {
+                const int mon = GetCurrentMonitor();
+                if (GetScreenHeight() != GetMonitorHeight(mon) + 1)
+                    SetWindowSize(GetMonitorWidth(mon), GetMonitorHeight(mon) + 1);
+            }
             return;
         }
         if (IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))
@@ -2989,7 +3001,8 @@ void sfnOpcionesAplicar(bool primeraVez)
             ajustarVentana(true);
         // Con el dibujo en GPU la espera de la sincronia vertical de la ventana bloquea tambien la cola de la tarjeta
         // que usa el hilo del GS (medido: 4 fps). Ya no es una opcion: solo se aplicaria con el dibujo por CPU.
-        if (g_op.vsync && !g_dibujoAlArrancar)
+        // SFN (28-11): sfn_vsync_prueba.txt = vsync tambien con el dibujo en GPU (para medir si sigue frenando).
+        if ((g_op.vsync && !g_dibujoAlArrancar) || existe("sfn_vsync_prueba.txt"))
             SetWindowState(FLAG_VSYNC_HINT);
         else
             ClearWindowState(FLAG_VSYNC_HINT);
