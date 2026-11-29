@@ -1,5 +1,12 @@
 # Shining Force Neo — PC port (Recomp)
 
+> [!IMPORTANT]
+> ## ❤️ Enjoying this project? [Please consider becoming a sponsor](https://github.com/sponsors/Anyelou)
+> Your support lets me keep working on this port and on more passion projects like it, bringing iconic video games
+> back to life on today's machines with a renewed, modern take. Every contribution, big or small, truly helps.
+>
+> **[💖 Sponsor on GitHub](https://github.com/sponsors/Anyelou)**
+
 A fan-made **native Windows version** of *Shining Force Neo* (PlayStation 2, USA, SLUS-21206), built with
 [PS2Recomp](https://github.com/ran-j/PS2Recomp). It is not an emulator: the game's code is recompiled to C++ and runs
 directly on your PC. On top of that come PC options: up to 3× resolution, 16:9 widescreen, 60 fps, a full Spanish
