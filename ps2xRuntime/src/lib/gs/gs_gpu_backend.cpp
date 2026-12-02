@@ -2016,7 +2016,7 @@ struct GSGpuBackend::Impl
         {
             radio = aoParam[0]; alcance = aoParam[1]; fuerza = aoParam[2];
         }
-        const float aspX = g_sfnPantallaAncha ? (9.0f * 512.0f) / (16.0f * 448.0f) : (3.0f * 512.0f) / (4.0f * 448.0f);
+        const float aspX = g_sfnPantallaAncha == 2 ? (27.0f * 512.0f) / (64.0f * 448.0f) : g_sfnPantallaAncha ? (9.0f * 512.0f) / (16.0f * 448.0f) : (3.0f * 512.0f) / (4.0f * 448.0f);
         const GLuint grupos = (aoAncho * aoAlto + 255u) / 256u;
         gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, bufVram);
         gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, bufTablas);

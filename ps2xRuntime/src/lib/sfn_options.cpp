@@ -21,6 +21,32 @@ volatile int g_sfnPantallaAncha = 0;
 volatile int g_sfnInterfazCorregida = 1;
 std::atomic<uint32_t> g_sfnFotogramasJuego{0};
 std::atomic<int64_t> g_sfnImagenT{0};
+std::atomic<int64_t> g_sfnMenu2DT{0};
+// SFN (2-12): valor que FUN_0029dce0 escribe en la camara (+0xAC) en 21:9 (en 4:3 1,6; en 16:9 el parche de PCSX2 pone
+// 2,5). sfn_recorte219.txt con un numero (p. ej. 6) lo cambia, para comprobar si recorta algo en los laterales.
+volatile uint32_t g_sfnRecorte219 = []
+{
+    float v = 10.0f / 3.0f;
+    if (FILE *f = std::fopen("sfn_recorte219.txt", "r"))
+    {
+        if (std::fscanf(f, "%f", &v) != 1)
+            v = 10.0f / 3.0f;
+        std::fclose(f);
+    }
+    uint32_t u = 0;
+    std::memcpy(&u, &v, 4);
+    return u;
+}();
+bool sfnMenu2DReciente()
+{
+    // sfn_menu219_off.txt: los menus se estiran a 21:9 como el resto (pruebas).
+    static const bool s_off = [] { FILE *f = std::fopen("sfn_menu219_off.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
+    if (s_off || g_sfnPantallaAncha != 2)
+        return false;
+    const int64_t t = g_sfnMenu2DT.load(std::memory_order_relaxed);
+    const int64_t ahora = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    return t != 0 && ahora - t < 150000000; // 150 ms
+}
 std::atomic<bool> g_sfnMenuAbierto{false};
 std::atomic<bool> g_sfnSalirPedido{false};
 
@@ -46,7 +72,7 @@ namespace
         static const std::vector<Campo> c = {
             {"display", "pantalla", &SfnOpciones::pantalla, {"window", "fullscreen"}, {"ventana", "completa"}},
             {"resolution", "resolucion", &SfnOpciones::resolucion, {"x1", "x2", "x3", "x4"}, {}},
-            {"aspect", "proporcion", &SfnOpciones::proporcion, {"4:3", "16:9", "16:9-stretched", "window", "pixels"}, {"4:3", "16:9", "16:9-estirada", "ventana", "pixeles"}},
+            {"aspect", "proporcion", &SfnOpciones::proporcion, {"4:3", "16:9", "21:9", "16:9-stretched", "window", "pixels"}, {"4:3", "16:9", "21:9", "16:9-estirada", "ventana", "pixeles"}},
             {"filter", "filtro", &SfnOpciones::filtro, {"sharp", "smooth", "fxaa", "crt", "enhanced"}, {"nitido", "suave", "fxaa", "crt", "realce"}},
             {"frame_rate", "fotogramas", &SfnOpciones::fotogramas, {"30", "60", "60r"}, {}}, // "60r" solo se lee (ficheros antiguos): pasa a "60"
             {"show_fps", "mostrar_fps", &SfnOpciones::mostrarFps, {"no", "yes"}, {"no", "si"}},
@@ -73,7 +99,7 @@ namespace
         o.vsync = 0;
         o.escala = 2;
         o.pantalla = std::clamp(o.pantalla, 0, 1);
-        o.proporcion = std::clamp(o.proporcion, 0, 4);
+        o.proporcion = std::clamp(o.proporcion, 0, 5); // 2-12: 21:9 es el 2 (options.ini guarda el texto, no el numero)
         o.filtro = std::clamp(o.filtro, 0, 4);
         // SFN (28-11): x4 quitado a peticion del usuario (se ve mal; vuelve en una version futura). Un options.ini con
         // x4 pasa a x3. El GS sigue admitiendo x4: para volver a ponerlo, subir este limite a 3 y anadir la fila del menu.
@@ -196,7 +222,7 @@ static void sfnOpcionesLeer(const char *nombre)
             {
                 g_op.escala = a;
                 g_op.filtro = b;
-                g_op.proporcion = c == 1 ? 3 : (c == 2 ? 4 : 0);
+                g_op.proporcion = c == 1 ? 4 : (c == 2 ? 5 : 0);
             }
             std::fclose(v);
         }
@@ -391,9 +417,9 @@ namespace
                      {"El juego se dibuja a más resolución: bordes y texturas más finos, también en los efectos. Cuanto más alta, más trabajo para la tarjeta gráfica.",
                       "The game is drawn at a higher resolution: finer edges and textures, effects included. The higher it is, the more work for the graphics card."}});
         f.push_back({1, {"Proporción", "Aspect ratio"}, &g_op.proporcion,
-                     {{"4:3 (original)", "4:3 (original)"}, {"16:9 panorámica", "16:9 widescreen"}, {"16:9 estirada", "16:9 stretched"}, {"Ocupar la ventana", "Fill the window"}, {"Píxeles exactos", "Exact pixels"}},
-                     {"16:9 panorámica: más campo de visión a los lados, sin deformar la imagen ni la interfaz.",
-                      "16:9 widescreen: wider field of view, without distorting the picture or the interface."}});
+                     {{"4:3 (original)", "4:3 (original)"}, {"16:9 panorámica", "16:9 widescreen"}, {"21:9 ultrapanorámica", "21:9 ultrawide"}, {"16:9 estirada", "16:9 stretched"}, {"Ocupar la ventana", "Fill the window"}, {"Píxeles exactos", "Exact pixels"}},
+                     {"16:9 y 21:9 panorámicas: más campo de visión a los lados, sin deformar la imagen ni la interfaz. 21:9 es para monitores ultrapanorámicos (2560x1080, 3440x1440).",
+                      "16:9 and 21:9 widescreen: wider field of view, without distorting the picture or the interface. 21:9 is for ultrawide monitors (2560x1080, 3440x1440)."}});
         f.push_back({1, {"Filtro de imagen", "Image filter"}, &g_op.filtro,
                      {{"Nítido (píxeles)", "Sharp (pixels)"}, {"Suave", "Smooth"}, {"Suavizado FXAA", "FXAA anti-aliasing"}, {"Televisor CRT", "CRT television"}, {"Realce (bordes lisos y nitidez)", "Enhanced (smooth edges, sharp)"}},
                      {"Cómo se lleva la imagen a la ventana. FXAA suaviza los dientes de sierra; CRT imita una tele de tubo; Realce alisa los bordes, recupera detalle y amplía sin emborronar.",
@@ -2003,14 +2029,23 @@ namespace
     }
 
     // ------------------------------------------------------------------------------------------ ventana
+    // Proporcion de la ventana al ajustarla (las que dependen de la ventana o de la imagen se quedan en 4:3).
+    float aspectoVentana(int p)
+    {
+        return (p == 1 || p == 3) ? 16.0f / 9.0f : (p == 2 ? 64.0f / 27.0f : 4.0f / 3.0f);
+    }
+
     float aspectoProporcion(int p, float anchoV, float altoV, float srcW, float srcH)
     {
         switch (p)
         {
         case 1:
-        case 2: return 16.0f / 9.0f;
-        case 3: return anchoV / std::max(1.0f, altoV);
-        case 4: return srcW / std::max(1.0f, srcH);
+        case 3: return 16.0f / 9.0f;
+        // 21:9 (2-12): la de 2560x1080 y 5120x2160 (3440x1440 deja franjas finas). Con un menu a pantalla completa, 16:9
+        // con franjas negras (como se ve en 16:9).
+        case 2: return sfnMenu2DReciente() ? 16.0f / 9.0f : 64.0f / 27.0f;
+        case 4: return anchoV / std::max(1.0f, altoV);
+        case 5: return srcW / std::max(1.0f, srcH);
         default: return 4.0f / 3.0f;
         }
     }
@@ -2038,7 +2073,7 @@ namespace
         if (IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))
             ToggleBorderlessWindowed();
         const int mon = GetCurrentMonitor();
-        const float asp = (g_op.proporcion == 1 || g_op.proporcion == 2) ? 16.0f / 9.0f : 4.0f / 3.0f;
+        const float asp = aspectoVentana(g_op.proporcion);
         if (!inicial)
         {
             if (IsWindowMaximized())
@@ -2049,6 +2084,23 @@ namespace
             SetWindowSize(w, h);
             SetWindowPosition(x, static_cast<int>(pos.y));
             return;
+        }
+        // SFN (2-12, pruebas): sfn_ventana_tamano.txt "ancho alto" = ventana de ese tamano (p. ej. 2560 1080 para 21:9
+        // en un monitor que no lo es; con la ventana oculta no hace falta que quepa).
+        {
+            int tw = 0, th = 0;
+            if (FILE *f = std::fopen("sfn_ventana_tamano.txt", "r"))
+            {
+                if (std::fscanf(f, "%d %d", &tw, &th) != 2)
+                    tw = th = 0;
+                std::fclose(f);
+            }
+            if (tw > 0 && th > 0)
+            {
+                SetWindowSize(tw, th);
+                SetWindowPosition(0, 30);
+                return;
+            }
         }
         int esc = g_op.escala;
         int h = 480 * esc, w = static_cast<int>(std::lround(h * asp));
@@ -2677,6 +2729,22 @@ static void sfnLanzadorCapturar()
     st.abierto = 7;
     st.resaltado = 2;
     foto("lanzador_es_desplegable.png", false, st);
+    // 2-12: desplegable de la proporcion (con 21:9), en los dos idiomas.
+    {
+        const std::vector<Fila> fs = filas(false);
+        for (int i = 0; i < static_cast<int>(fs.size()); ++i)
+            if (fs[static_cast<size_t>(i)].valor == &g_op.proporcion)
+            {
+                EstadoMenu sp;
+                sp.sel = i;
+                sp.abierto = i;
+                sp.resaltado = 2;
+                foto("lanzador_es_proporcion.png", false, sp);
+                g_op.idioma = 0;
+                foto("lanzador_en_proporcion.png", false, sp);
+                g_op.idioma = 1;
+            }
+    }
     g_op.idioma = 0;
     st = EstadoMenu{};
     st.sel = 4;
@@ -2953,27 +3021,32 @@ namespace
     std::mutex g_camMtx;
     std::vector<uint32_t> g_camaras;
     uint8_t *g_camRdram = nullptr;
-    constexpr uint32_t kAspecto43 = 0x3FB6DB6Eu, kAspecto169 = 0x3FF3CF35u;
+    // Aspecto por modo (0 4:3, 1 16:9, 2 21:9): camaras normales (FUN_001a8f90) y las que FUN_0029dce0 pone a 1,6.
+    constexpr uint32_t kAspecto[3] = {0x3FB6DB6Eu, 0x3FF3CF35u, 0x40228A29u};
+    constexpr uint32_t kAspecto16[3] = {0x3FCCCCCDu, 0x401FCCCDu, 0x40555555u};
 
-    void actualizarCamaras(bool ancha)
+    void actualizarCamaras(int de, int a)
     {
         std::lock_guard<std::mutex> l(g_camMtx);
         if (!g_camRdram)
             return;
-        const uint32_t viejo = ancha ? kAspecto43 : kAspecto169, nuevo = ancha ? kAspecto169 : kAspecto43;
+        de = std::clamp(de, 0, 2);
+        a = std::clamp(a, 0, 2);
         uint32_t cambiadas = 0;
         for (uint32_t dir : g_camaras)
         {
             uint32_t v = 0;
             const uint32_t fis = (dir + 0xACu) & 0x01FFFFFCu;
             std::memcpy(&v, g_camRdram + fis, 4);
-            if (v == viejo) // solo si sigue siendo una camara (la memoria pudo reutilizarse)
+            // solo si sigue siendo una camara (la memoria pudo reutilizarse)
+            const uint32_t nuevo = v == kAspecto[de] ? kAspecto[a] : (v == kAspecto16[de] ? kAspecto16[a] : 0u);
+            if (nuevo)
             {
                 std::memcpy(g_camRdram + fis, &nuevo, 4);
                 ++cambiadas;
             }
         }
-        std::fprintf(stderr, "[sfn:camaras] aspecto %s en %u de %zu camaras\n", ancha ? "16:9" : "4:3", cambiadas, g_camaras.size());
+        std::fprintf(stderr, "[sfn:camaras] aspecto %s en %u de %zu camaras\n", a == 2 ? "21:9" : (a == 1 ? "16:9" : "4:3"), cambiadas, g_camaras.size());
     }
 }
 
@@ -2990,9 +3063,9 @@ void sfnRegistrarCamara(uint8_t *rdram, uint32_t direccion)
 
 void sfnOpcionesAplicar(bool primeraVez)
 {
-    const int ancha = g_op.proporcion == 1 ? 1 : 0;
+    const int ancha = g_op.proporcion == 1 ? 1 : (g_op.proporcion == 2 ? 2 : 0); // 2-12: 2 = 21:9
     if (ancha != g_sfnPantallaAncha)
-        actualizarCamaras(ancha != 0);
+        actualizarCamaras(g_sfnPantallaAncha, ancha);
     g_sfnPantallaAncha = ancha;
     g_sfnInterfazCorregida = g_op.interfaz == 0 ? 1 : 0;
     if (IsWindowReady())
@@ -3397,7 +3470,7 @@ void sfnPresentar(unsigned int texId, int texW, int texH, float srcW, float srcH
     Rectangle dst{};
     if (esVideo)
     {
-        const float zona = (g_op.proporcion == 0 || g_op.proporcion == 4) ? 4.0f / 3.0f : W / std::max(1.0f, H);
+        const float zona = (g_op.proporcion == 0 || g_op.proporcion == 5) ? 4.0f / 3.0f : W / std::max(1.0f, H);
         const float zh = std::min(W / zona, H), zw = zh * zona;
         const float cont = (hayInfo && vi.aspecto > 0.1f) ? vi.aspecto : 4.0f / 3.0f;
         const float ch = std::min(zw / cont, zh), cw = ch * cont;
@@ -3532,7 +3605,7 @@ void sfnPresentar(unsigned int texId, int texW, int texH, float srcW, float srcH
         if (cambio)
         {
             const bool ventana = antes.pantalla != g_op.pantalla || antes.escala != g_op.escala ||
-                                 ((antes.proporcion == 1 || antes.proporcion == 2) != (g_op.proporcion == 1 || g_op.proporcion == 2));
+                                 aspectoVentana(antes.proporcion) != aspectoVentana(g_op.proporcion);
             sfnOpcionesAplicar(false);
             if (ventana)
                 ajustarVentana();

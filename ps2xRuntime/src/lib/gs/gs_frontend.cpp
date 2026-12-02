@@ -147,6 +147,14 @@ namespace
     // cambia de un fotograma a otro, a diferencia del de la malla del mapa (que crece o mengua al girar la camara):
     // usarlo para desplazar el mapa evita que tiemble unos pixeles a los lados.
     SfnZonaMapa s_aroConstruyendo, s_aroUsado;
+    // SFN (2-12, solo 21:9): barras de vida de los enemigos (flotan sobre ellos; Z 0xFFFFC, que el HUD fijo no usa).
+    // Su sitio sale de la proyeccion de la camara ensanchada: no se pegan a un borde ni se unen a los grupos del HUD
+    // (arrastraban la vida del jugador al centro). Cada barra se estrecha respecto a su propio centro, tomado de la
+    // barra del fotograma anterior que toca (la primera pieza es el tope izquierdo, aun no se sabe el ancho).
+    std::vector<SfnZonaMapa> s_barrasConstruyendo, s_barrasUsadas;
+    // Factor con el que se estrecha la interfaz: 0,75 en 16:9; en 21:9 0,5625 = (4/3) / (64/27), o 0,75 mientras hay un
+    // menu a pantalla completa (la imagen se muestra entonces a 16:9; ver g_sfnMenu2DT). Se fija al empezar cada tanda.
+    float s_kHud = 0.75f;
 
     struct SfnGrupoHud
     {
@@ -237,11 +245,13 @@ namespace
     // Coordenada x (de vertice) corregida segun el anclaje. izq/der: bordes de la pantalla en coordenadas de vertice.
     float sfnAnclarX(float x, SfnAncla a, float izq, float der)
     {
+        // SFN (2-12): 21:9 (g_sfnPantallaAncha 2, pantalla 64:27 como 2560x1080) estrecha a (4/3) / (64/27) = 0,5625.
+        const float k = s_kHud;
         switch (a)
         {
-        case SfnAncla::Izquierda: return izq + (x - izq) * 0.75f;
-        case SfnAncla::Derecha: return der - (der - x) * 0.75f;
-        default: return (izq + der) * 0.5f + (x - (izq + der) * 0.5f) * 0.75f;
+        case SfnAncla::Izquierda: return izq + (x - izq) * k;
+        case SfnAncla::Derecha: return der - (der - x) * k;
+        default: return (izq + der) * 0.5f + (x - (izq + der) * 0.5f) * k;
         }
     }
 }
@@ -335,6 +345,46 @@ static void sfnCorregirInterfaz(GSPrimitiveBatch &b)
         y1 = std::max(y1, b.vertices[i].y - ofy);
     }
     const float izq = ofx, der = izq + anchoP; // bordes, en coordenadas de vertice
+    if (g_sfnPantallaAncha == 2)
+    {
+        // Diagnostico (sfn_menu219_diag.txt): piezas grandes con textura, una linea por tipo distinto.
+        static const bool s_diagMenu = [] { FILE *f = std::fopen("sfn_menu219_diag.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
+        if (s_diagMenu && zMax && b.state.prim.tme && x1 - x0 >= anchoP * 0.45f && y1 - y0 >= altoP * 0.3f)
+        {
+            static std::vector<uint64_t> s_vistos;
+            const uint64_t clave = (static_cast<uint64_t>(c.tex0.tbp0) << 40) | (static_cast<uint64_t>(c.tex0.psm) << 32) | (static_cast<uint64_t>(b.state.prim.abe) << 31) | (static_cast<uint64_t>(std::max(0.0f, x0 - izq) / 8.0f) << 16) | static_cast<uint64_t>(std::max(0.0f, y0) / 8.0f);
+            if (s_vistos.size() < 4000u && std::find(s_vistos.begin(), s_vistos.end(), clave) == s_vistos.end())
+            {
+                s_vistos.push_back(clave);
+                std::fprintf(stderr, "[sfn:menudiag] x %.0f-%.0f y %.0f-%.0f (pant %.0fx%.0f) z0=%.0f zte=%d ztst=%u nv=%u prim=%u tbp=%x psm=%x abe=%d\n", x0 - izq, x1 - izq,
+                             y0, y1, anchoP, altoP, b.vertices[0].z, zte ? 1 : 0, ztst, b.vertexCount, static_cast<unsigned>(b.state.prim.type),
+                             static_cast<unsigned>(c.tex0.tbp0), static_cast<unsigned>(c.tex0.psm), b.state.prim.abe ? 1 : 0);
+            }
+        }
+        // SFN (2-12): panel de un menu a pantalla completa (diario, guardar...): con textura, Z 0 en los tres vertices
+        // y test GEQUAL (el HUD va con la Z al maximo; la escena nunca tiene todo a 0), de mas de medio ancho y 0,4 de
+        // alto sin ocupar toda la pantalla (las franjas de 64 px y los fundidos no cuentan).
+        // 2-12: el estado (y equipo) lleva dos paneles mas estrechos: el izquierdo mide 0,34 del ancho y 0,65 del alto. El
+        // menu en anillo (0,29 x 0,36) no cuenta: se ve bien ensanchado.
+        // El logotipo del titulo va con Z 1 (no 0) y mide 0,70 x 0,23: unica pieza grande con Z 1 vista en las pruebas.
+        const float wP = x1 - x0, hP = y1 - y0;
+        bool zUno = b.vertexCount >= 3u;
+        for (uint32_t i = 0; i < b.vertexCount && i < 3u; ++i)
+            if (b.vertices[i].z != 1.0)
+                zUno = false;
+        // La pantalla de titulo (fondo blanco) son 4 cuadrados de 256 con Z maxima y textura de 8 bits con paleta (psm
+        // 0x13); los efectos de pantalla completa del juego van en franjas de 512x128 de 24 bits (psm 1): no cuentan.
+        const bool cuadroPaleta = zMax && b.state.prim.type == GS_PRIM_SPRITE && (c.tex0.psm == 0x13u || c.tex0.psm == 0x14u) &&
+                                  wP >= anchoP * 0.45f && hP >= altoP * 0.3f;
+        if (zte && ztst == 2u && b.state.prim.tme && wP < anchoP * 0.97f &&
+            ((zCero && ((wP >= anchoP * 0.5f && hP >= altoP * 0.4f) || (wP >= anchoP * 0.3f && hP >= altoP * 0.55f))) ||
+             (zUno && wP >= anchoP * 0.6f && hP >= altoP * 0.2f) || cuadroPaleta))
+            g_sfnMenu2DT.store(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                               std::memory_order_relaxed);
+        s_kHud = sfnMenu2DReciente() ? 0.75f : 0.5625f;
+    }
+    else
+        s_kHud = 0.75f;
     if (x1 - x0 >= anchoP * 0.97f || y1 - y0 >= altoP * 0.85f || (x1 - x0 >= anchoP * 0.45f && y1 - y0 >= altoP * 0.3f))
     {
         // Ocupa la pantalla, todo su alto o todo su ancho, o un cuarto de ella (fundidos, la copia final y los
@@ -352,6 +402,11 @@ static void sfnCorregirInterfaz(GSPrimitiveBatch &b)
         }
         sfnGuardarRastrosLaterales(anchoP, altoP);
         s_gruposHud.clear();
+        if (!s_barrasConstruyendo.empty())
+        {
+            s_barrasUsadas.swap(s_barrasConstruyendo);
+            s_barrasConstruyendo.clear();
+        }
         return;
     }
     // Sin test de profundidad y con Z pequena: el minimapa (proyectado, abajo) y tambien el relleno de las barras de
@@ -383,6 +438,71 @@ static void sfnCorregirInterfaz(GSPrimitiveBatch &b)
     }
     if (!zMax && !(siempre && zCero) && !proyectado)
         return; // escena 3D y efectos
+
+    // SFN (2-12): barras de vida de los enemigos en 21:9 (ver s_barrasUsadas). sfn_barras_enemigos_off.txt: como el HUD.
+    static const bool s_barrasOff = [] { FILE *f = std::fopen("sfn_barras_enemigos_off.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
+    if (g_sfnPantallaAncha == 2 && !s_barrasOff && zMax)
+    {
+        bool barra = true;
+        for (uint32_t i = 0; i < b.vertexCount && i < 3u; ++i)
+            if (b.vertices[i].z != 1048572.0)
+                barra = false;
+        if (barra)
+        {
+            constexpr float kH = 3.0f;
+            auto toca = [&](const SfnZonaMapa &r) { return x0 <= r.x1 + kH && x1 >= r.x0 - kH && y0 <= r.y1 + kH && y1 >= r.y0 - kH; };
+            SfnZonaMapa *g = nullptr;
+            for (SfnZonaMapa &r : s_barrasConstruyendo)
+                if (toca(r))
+                {
+                    g = &r;
+                    break;
+                }
+            if (!g && s_barrasConstruyendo.size() < 256u)
+            {
+                s_barrasConstruyendo.push_back(SfnZonaMapa{x0, x1, y0, y1, true});
+                g = &s_barrasConstruyendo.back();
+            }
+            if (g)
+            {
+                g->x0 = std::min(g->x0, x0);
+                g->x1 = std::max(g->x1, x1);
+                g->y0 = std::min(g->y0, y0);
+                g->y1 = std::max(g->y1, y1);
+            }
+            // Centro: el de la barra del fotograma anterior que toca a esta (la de mas solape vertical); si no hay, el
+            // de lo que va de esta barra.
+            float cx = g ? (g->x0 + g->x1) * 0.5f : (x0 + x1) * 0.5f;
+            const SfnZonaMapa ref = g ? *g : SfnZonaMapa{x0, x1, y0, y1, true};
+            float mejor = -1.0f;
+            for (const SfnZonaMapa &r : s_barrasUsadas)
+                if (ref.x0 <= r.x1 + kH && ref.x1 >= r.x0 - kH && ref.y0 <= r.y1 + kH && ref.y1 >= r.y0 - kH)
+                {
+                    const float s = std::min(ref.y1, r.y1) - std::max(ref.y0, r.y0) - std::fabs((r.x0 + r.x1) - (ref.x0 + ref.x1)) * 0.01f;
+                    if (s > mejor)
+                    {
+                        mejor = s;
+                        cx = (r.x0 + r.x1) * 0.5f;
+                    }
+                }
+            const float k = s_kHud;
+            const bool rect = b.state.prim.type == GS_PRIM_SPRITE;
+            for (uint32_t i = 0; i < b.vertexCount && i < 3u; ++i)
+            {
+                b.vertices[i].x = cx + (b.vertices[i].x - cx) * k;
+                if (rect)
+                    b.vertices[i].x = std::round(b.vertices[i].x);
+            }
+            if (!recorteCompleto)
+            {
+                const float rx0 = std::floor(cx + (ofx + static_cast<float>(c.scissor.x0) - cx) * k - ofx);
+                const float rx1 = std::ceil(cx + (ofx + static_cast<float>(c.scissor.x1) + 1.0f - cx) * k - ofx) - 1.0f;
+                c.scissor.x0 = static_cast<uint16_t>(std::clamp(rx0, 0.0f, 2047.0f));
+                c.scissor.x1 = static_cast<uint16_t>(std::clamp(rx1, rx0, 2047.0f));
+            }
+            return;
+        }
+    }
 
     // Interfaz fija: anclaje del grupo al que pertenece (toca o esta dentro de una pieza ya dibujada), o por su zona.
     const float sx0 = x0 - izq, sx1 = x1 - izq;
@@ -438,6 +558,19 @@ static void sfnCorregirInterfaz(GSPrimitiveBatch &b)
                                  it->x0, it->y0, it->x1, it->y1);
                 }
                 continue;
+            }
+            // SFN (2-12, 16:9 y 21:9; el usuario pidio tambien 16:9): ni aunque se solape un poco. La cuna del anillo del
+            // companero (triangulo, x ~194-233 de 512) pisa 5 px el marco de la vida (x ~43-199) y la vida y los PM se
+            // iban al centro en las peleas. No se une si solo se solapa de lado, en una franja fina (menos del 25 % de su
+            // ancho). Las baldosas de los retratos y del recuadro de los dialogos comparten borde (solape 0) o se apilan
+            // (solape horizontal completo): siguen en su grupo. Una primera version ("al menos la mitad dentro") partia
+            // los dialogos: simulado con salidas\anclas_mosby.txt (scratchpad de la sesion del 2-12, sim_mitad.pl).
+            static const bool s_mitadOff = [] { FILE *f = std::fopen("sfn_hud_mitad_off.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
+            if (!s_grupoViejo && !s_mitadOff && it->ancla == SfnAncla::Centro && anclaPropia != SfnAncla::Centro)
+            {
+                const float w = std::min(sx1, it->x1) - std::max(sx0, it->x0), h = std::min(y1, it->y1) - std::max(y0, it->y0);
+                if (w > 0.0f && w < 0.25f * (sx1 - sx0) && h > 0.0f)
+                    continue;
             }
             grupo = &*it;
             break;

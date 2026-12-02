@@ -9,8 +9,11 @@
 
 A fan-made **native Windows version** of *Shining Force Neo* (PlayStation 2, USA, SLUS-21206), built with
 [PS2Recomp](https://github.com/ran-j/PS2Recomp). It is not an emulator: the game's code is recompiled to C++ and runs
-directly on your PC. On top of that come PC options: up to 3× resolution, 16:9 widescreen, 60 fps, a full Spanish
-translation, and HD textures and videos that you make yourself from your own disc.
+directly on your PC. On top of that come PC options: up to 3× resolution, 16:9 widescreen and **21:9 ultrawide**,
+60 fps, a full Spanish translation, and HD textures and videos that you make yourself from your own disc.
+
+> **New in v1.01: 21:9 ultrawide support.** A real wider view for ultrawide monitors, not a stretched picture: the
+> camera shows more of the world at the sides and the HUD sits at the screen edges. See [Ultrawide (21:9)](#ultrawide-219).
 
 > **No game files are included, here or in the download.** You need the ISO of **your own disc** of Shining Force Neo,
 > USA version (SLUS-21206). Unofficial project, not affiliated with or endorsed by SEGA.
@@ -25,6 +28,7 @@ translation, and HD textures and videos that you make yourself from your own dis
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [Settings guide](#settings-guide)
+- [Ultrawide (21:9)](#ultrawide-219)
 - [UPGRADE VERSION: HD textures, HD videos and subtitles](#upgrade-version-hd-textures-hd-videos-and-subtitles)
 - [Controls](#controls)
 - [What has been tested](#what-has-been-tested)
@@ -36,11 +40,13 @@ translation, and HD textures and videos that you make yourself from your own dis
 
 ## Features
 
-**Available now (v1.0)**
+**Available now (v1.01)**
 
 - Native PC version of the whole game, using your own ISO (checked: USA, SLUS-21206, unmodified).
 - Internal resolution from native (512×416) up to ×3 (1536×1248).
 - 16:9 widescreen with the HUD moved to the screen edges, plus 4:3 and other display modes.
+- **21:9 ultrawide** (new in v1.01) for 2560×1080, 3440×1440 and similar monitors: wider view of the world, HUD at
+  the edges, full-screen menus and videos shown at 16:9 so they never look stretched.
 - 60 fps via image interpolation (the game logic stays at its original 30, so speed and timing are unchanged).
 - Image filters (sharp, smooth, FXAA, CRT, Enhanced), optional removal of the dark character outline, the game's glow
   redone at full resolution, and optional contact shading.
@@ -105,7 +111,7 @@ You can change everything afterwards.
 |---|---|---|---|
 | Display mode | Windowed / Fullscreen | Also **F11** while playing. | — |
 | Resolution | Native, ×2, ×3 | Internal resolution the 3D is drawn at. ×2 draws about half of what ×3 does. | **High** (main setting for weak cards) |
-| Aspect ratio | 4:3 (original), 16:9 widescreen, 16:9 stretched, Fill the window, Exact pixels | *16:9 widescreen* shows more of the scene and moves the HUD to the edges. | Low |
+| Aspect ratio | 4:3 (original), 16:9 widescreen, 21:9 ultrawide, 16:9 stretched, Fill the window, Exact pixels | *16:9 widescreen* and *21:9 ultrawide* show more of the scene and move the HUD to the edges (see [Ultrawide (21:9)](#ultrawide-219)). | Low (21:9: about 5% more in busy battles) |
 | Image filter | Sharp, Smooth, FXAA, CRT television, Enhanced | *Enhanced* = smooth edges and extra sharpness (recommended from ×2). *Sharp* keeps the pixels. | Low |
 | Character outline | Original, Soft, Removed | The game draws a dark outline around characters; at high resolution it looks thick. | — |
 | Scene glow | Original, Full resolution | The game's bloom/glow redone at the internal resolution: cleaner and **faster**. | *Original* is the **slower** one |
@@ -123,6 +129,36 @@ You can change everything afterwards.
 **If the game runs slowly**, in this order: lower the **Resolution** (×3 → ×2 → Native), set **Frame rate** to 30,
 turn **Contact shading** off, keep **Scene glow** at *Full resolution*. The processor is rarely the limit: two cores
 are enough for 30 fps.
+
+## Ultrawide (21:9)
+
+New in **v1.01**. For ultrawide monitors (2560×1080, 3440×1440, 5120×2160…).
+
+**How to turn it on**: in the settings window or the **F1** menu, set **Aspect ratio** to **21:9 ultrawide**, then
+use fullscreen (**F11**) or a maximized window. It applies at once, no restart needed. In `options.ini` it is
+`aspect=21:9`. Older `options.ini` files keep working as they are.
+
+**What you get**
+
+- **More to see, nothing cut off.** The camera widens its horizontal view (*Hor+*): you see more of the world at the
+  left and right, while the top and bottom stay exactly as in 16:9. Nothing is stretched. Towns, Greensleeves, the
+  forest, the fort and busy battles were checked edge to edge: no missing scenery, and enemies at the sides are drawn
+  and animated.
+- **HUD at the edges, at its normal shape.** Health and MP, the companion ring, the skill column, the minimap and
+  button hints move to the corners and sides of the wide screen, keeping their proportions. Enemy health bars stay
+  above their enemies.
+- **Full-screen menus and videos at 16:9.** The status screen, journal and save menus, the title screen and the story
+  videos were drawn for a narrower screen. They are shown at 16:9 with black bars at the sides, exactly as they look
+  in 16:9 mode, instead of being stretched. The ring menu, which floats over the game, uses the full width.
+
+**Good to know**
+
+- The picture is 64:27 (2.37:1), the shape of 2560×1080 and 5120×2160. On 3440×1440 (2.39:1) there are very thin
+  bars at the sides.
+- Super-ultrawide 32:9 monitors are not supported yet; use 21:9 there (with bars at the sides).
+- It costs about 5% more graphics work in busy battles (more on screen); exploration is the same as 16:9.
+- It was tested at 2560×1080 with the game's own capture tools, not yet on many real ultrawide monitors.
+  If something looks wrong, please [open an issue](../../issues) with a screenshot.
 
 ## UPGRADE VERSION: HD textures, HD videos and subtitles
 
@@ -167,11 +203,13 @@ use: [`tools/README.md`](tools/README.md).
 - Settings window, F1 menu, controller setup, saving and overwriting save files.
 - All resolutions and filters (×4 was removed from v1.0: it did not look right); ×3 + 60 fps + Enhanced textures is the developer's everyday setup.
 - 16:9 HUD on exploration and battles that were played; busy battles with many enemies hold 30 fps.
+- 21:9 ultrawide at 2560×1080: town, Greensleeves, forest, fort, a busy battle, the ring, status and journal menus,
+  title screen and videos (screen captures, edges checked for missing objects).
 - Sound and music (no known problems), voices and videos, HD videos with subtitles.
 - UPGRADE VERSION: tools and subtitles steps fully; textures step on a fresh install.
 
 **Not tested yet**: many different PCs and graphics cards (especially integrated graphics), every dialogue, menu
-and battle in 16:9, the full UPGRADE VERSION textures and videos steps on other PCs, Bluetooth controllers.
+and battle in 16:9 and 21:9, real ultrawide monitors, the full UPGRADE VERSION textures and videos steps on other PCs, Bluetooth controllers.
 
 ## Known issues
 
@@ -182,6 +220,7 @@ and battle in 16:9, the full UPGRADE VERSION textures and videos steps on other 
 - Slight seams around the eyes and mouth of dialogue portraits, most visible on large or 4K screens. They are less
   visible with *Character outline: Original* and *Image filter: Sharp*.
 - A black oval in one battle at the fort.
+- 21:9: dialogue scenes with portraits have not been checked one by one yet; please report any that look off.
 - Sound **reverb** (echo) is not emulated yet: some places sound drier than on PS2.
 - Spanish: a few labels stored as images stay in English (*Back*, *OK*, *Turn Page*, *Exit*); one word overlaps a
   grade letter on the status screen.

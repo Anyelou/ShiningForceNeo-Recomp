@@ -11,7 +11,7 @@ struct SfnOpciones
     int dibujo = 0;        // 0 tarjeta grafica (GPU), 1 procesador (CPU): se aplica al arrancar
     int pantalla = 0;      // 0 ventana, 1 pantalla completa (sin bordes)
     int escala = 2;        // tamano de la ventana: 0 libre, 1..4 = 480 * n pixeles de alto
-    int proporcion = 0;    // 0 4:3, 1 16:9 panoramica, 2 16:9 estirada, 3 ocupar la ventana, 4 pixeles exactos
+    int proporcion = 0;    // 0 4:3, 1 16:9 panoramica, 2 21:9 panoramica (2-12), 3 16:9 estirada, 4 ocupar la ventana, 5 pixeles exactos
     int interfaz = 0;      // en 16:9 panoramica: 0 interfaz con su proporcion, 1 interfaz estirada
     int filtro = 1;        // 0 nitido, 1 suave, 2 suavizado FXAA, 3 televisor CRT, 4 realce (CAS)
     int vsync = 0;         // sincronia vertical (solo con el dibujo por CPU)
@@ -42,7 +42,7 @@ bool sfnLanzadorCaptura();
 void sfnOpcionesCargar();
 void sfnOpcionesGuardar();
 
-// 16:9 panoramica activa: parche de camara del juego (runner) y correccion de la interfaz (GS).
+// Panoramica activa (0 no, 1 16:9, 2 21:9): parche de camara del juego (runner) y correccion de la interfaz (GS).
 extern volatile int g_sfnPantallaAncha;
 extern volatile int g_sfnInterfazCorregida;
 // Fotogramas dibujados por el juego (para el contador de fps).
@@ -50,6 +50,11 @@ extern std::atomic<uint32_t> g_sfnFotogramasJuego;
 // Hora (steady_clock, ns) del ultimo fotograma del juego que ya se puede leer en la copia de la VRAM de la CPU (para
 // los 60 fps interpolados: cada imagen se coloca en el tiempo en que la hizo el juego, no en el que llego a la ventana).
 extern std::atomic<int64_t> g_sfnImagenT;
+// SFN (2-12, 21:9): hora (steady_clock, ns) del ultimo panel de menu a pantalla completa (diario, guardar...; el juego los
+// dibuja con Z 0 y test GEQUAL, no como el HUD). Mientras haya menu, la imagen se muestra a 16:9 con franjas negras
+// (como se ve en 16:9) y el HUD se estrecha al 0,75. Lo pone gs_frontend.cpp (sfnCorregirInterfaz).
+extern std::atomic<int64_t> g_sfnMenu2DT;
+bool sfnMenu2DReciente();
 // Menu de opciones abierto durante la partida: el mando y el teclado no llegan al juego.
 extern std::atomic<bool> g_sfnMenuAbierto;
 // "Salir del juego" en el menu: el bucle principal lo trata como cerrar la ventana.
