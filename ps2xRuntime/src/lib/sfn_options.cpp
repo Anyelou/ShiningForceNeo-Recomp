@@ -3,18 +3,23 @@
 
 #include "sfn_options.h"
 #include "sfn_controller.h"
+#include "sfn_voices.h"   // SFN (19-12): doblaje japones
 #include "sfn_gamedata.h" // SFN (17-11): version para publicar (ISO del jugador, modo release)
+#include "sfn_update.h"   // SFN (27-12): actualizador
 
 #include "raylib.h"
 #include "rlgl.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 volatile int g_sfnPantallaAncha = 0;
@@ -86,6 +91,7 @@ namespace
             {"language", "idioma", &SfnOpciones::idioma, {"en", "es"}, {}},
             {"hd_videos", "videos_hd", &SfnOpciones::videosHd, {"no", "yes"}, {"no", "si"}},
             {"subtitles", "subtitulos", &SfnOpciones::subtitulos, {"no", "yes"}, {"no", "si"}},
+            {"voices", "doblaje", &SfnOpciones::doblaje, {"en", "ja"}, {}},
         };
         return c;
     }
@@ -115,6 +121,7 @@ namespace
         o.texturas = std::clamp(o.texturas, 0, 1);
         o.videosHd = std::clamp(o.videosHd, 0, 1);
         o.subtitulos = std::clamp(o.subtitulos, 0, 1);
+        o.doblaje = std::clamp(o.doblaje, 0, 1);
     }
 
     bool existe(const char *f)
@@ -325,7 +332,8 @@ namespace
         int *valor;
         std::vector<Texto2> nombres; // vacio: deslizador de 0 a 100
         Texto2 ayuda;
-        bool accion = false; // fila que al elegirla hace algo (la ISO): sin valor ni desplegable
+        int accion = 0;      // fila que al elegirla hace algo, sin valor ni desplegable: 1 la ISO, 2 actualizaciones (27-12)
+        int bloqueado = -1;  // valor que sale en gris y no se puede elegir (19-12: japones sin las voces)
     };
 
     enum Boton
@@ -338,6 +346,7 @@ namespace
         kMando, // abre el submenu "Configurar mando"
         kElegirIso, // SFN (17-11): dialogo de Windows para elegir la ISO
         kMejorar,   // SFN (23-11): abre la pantalla "Mejorar version" (texturas y videos HD, subtitulos)
+        kActualizar, // SFN (27-12): busca una version nueva en GitHub
     };
 
     // SFN (17-11): estado de la ISO para la fila "Disco del juego" (solo en la version publicada). Se recalcula al
@@ -387,13 +396,28 @@ namespace
         if (!enPartida && sfnModoRelease())
         {
             Fila iso{0, {"Disco del juego (ISO)", "Game disc (ISO)"}, nullptr, {}, {g_iso.ayudaEs.c_str(), g_iso.ayudaEn.c_str()}};
-            iso.accion = true;
+            iso.accion = 1;
             f.push_back(iso);
         }
         if (!enPartida)
             f.push_back({0, {"Idioma", "Language"}, &g_op.idioma, {{"English", "English"}, {"Español", "Español"}},
-                         {"Idioma de los textos del juego y de esta ventana. Las voces siguen en inglés. Solo se puede cambiar aquí, antes de empezar.",
-                          "Language of the game text and of this window. Voices stay in English. It can only be changed here, before starting."}});
+                         {"Idioma de los textos del juego y de esta ventana. Las voces se eligen aparte, en Doblaje. Solo se puede cambiar aquí, antes de empezar.",
+                          "Language of the game text and of this window. The voices are chosen separately, in Voices. It can only be changed here, before starting."}});
+        // SFN (19-12): voces japonesas (paquete voices_jp\, creado en MEJORAR VERSION con la copia japonesa del jugador).
+        {
+            const bool hay = sfnVocesInfo().instaladas;
+            Fila v{0, {"Doblaje", "Voices"}, &g_op.doblaje, {{"Inglés", "English"}, {"Japonés", "Japanese"}}, {}};
+            if (hay)
+                v.ayuda = {"Idioma de las voces, aparte del de los textos. El cambio se nota desde la siguiente frase; los gritos de combate, al cargar la siguiente zona. Las frases sin voz en japonés salen solo con texto.",
+                           "Language of the voices, separate from the text. It applies from the next line; battle shouts, when the next area loads. Lines without a Japanese voice show only their text."};
+            else
+            {
+                v.bloqueado = 1;
+                v.ayuda = {"Las voces japonesas no están instaladas. Para poder elegirlas, créalas en MEJORAR VERSIÓN (paso 5) a partir de tu propia copia japonesa del juego (ISO o carpeta).",
+                           "The Japanese voices are not installed. To be able to choose them, make them in UPGRADE VERSION (step 5) from your own Japanese copy of the game (ISO or folder)."};
+            }
+            f.push_back(v);
+        }
         f.push_back({0, {"Saltar vídeos", "Skip videos"}, &g_op.saltarVideos, {{"No", "No"}, {"Sí", "Yes"}},
                      {"Omite los vídeos del juego.", "Skips the game's videos."}});
         // SFN (22-11): videos HD y subtitulos (paquete videos_hd\, creado con el boton MEJORAR VERSION a partir del disco).
@@ -407,6 +431,16 @@ namespace
             f.push_back({0, {"Mostrar al arrancar", "Show at startup"}, &g_op.lanzador, {{"No", "No"}, {"Sí", "Yes"}},
                          {"Muestra esta ventana al arrancar. Si lo quitas, el juego arranca directamente; para volver a verla, pon launcher=yes en el fichero options.ini.",
                           "Shows this window at startup. If turned off, the game starts right away; to see it again, set launcher=yes in the file options.ini."}});
+#if !defined(PLATFORM_VITA)
+        if (!enPartida && sfnModoRelease())
+        {
+            Fila act{0, {"Actualizaciones", "Updates"}, nullptr, {},
+                     {"Mira en GitHub si hay una versión nueva del port y, si quieres, la descarga y la instala. Solo se conecta a Internet cuando lo pulsas. Tus partidas y opciones no se tocan.",
+                      "Checks GitHub for a new version of the port and, if you want, downloads and installs it. It only connects to the Internet when you click it. Your saves and settings are not touched."}};
+            act.accion = 2;
+            f.push_back(act);
+        }
+#endif
         // SFN (23-11): el sonido va debajo del juego, en la columna izquierda (el orden de las filas es el de las flechas).
         f.push_back({2, {"Volumen", "Volume"}, &g_op.volumen, {}, {"Volumen general.", "Master volume."}});
         f.push_back({1, {"Pantalla", "Display mode"}, &g_op.pantalla, {{"Ventana", "Windowed"}, {"Pantalla completa", "Fullscreen"}},
@@ -696,11 +730,11 @@ namespace
 
     // Dibuja y procesa el menu en una ventana de W x H. Devuelve el boton pulsado (si lo hay) y si alguna opcion ha
     // cambiado. SFN (23-11): lienzo mas estrecho que la ventana pide (letra mas grande) y opciones en dos columnas:
-    // JUEGO y SONIDO a la izquierda, IMAGEN a la derecha. En el lanzador, cuatro botones (con MEJORAR VERSION).
+    // JUEGO y SONIDO a la izquierda, IMAGEN a la derecha.
     Boton menu(const Entrada &en, float W, float H, bool enPartida, EstadoMenu &st, bool &cambio)
     {
         cargarFuentes();
-        const int kBotones = enPartida ? 3 : 4; // jugar o volver, [mejorar version], configurar mando, salir
+        const int kBotones = 4; // jugar o volver, mejorar version (19-12: tambien en la partida), configurar mando, salir
         std::vector<Fila> fs = filas(enPartida);
         const int n = static_cast<int>(fs.size()), total = n + kBotones;
         st.sel = std::clamp(st.sel, 0, total - 1);
@@ -753,7 +787,7 @@ namespace
         Rectangle rBot[4];
         for (int b = 0; b < kBotones; ++b)
             rBot[b] = Rectangle{40.0f + static_cast<float>(b) * (wBot + sepBot), yBot, wBot, hBot};
-        const Boton idBot[4] = {enPartida ? kVolver : kJugar, enPartida ? kMando : kMejorar, enPartida ? kSalirJuego : kMando, kSalir};
+        const Boton idBot[4] = {enPartida ? kVolver : kJugar, kMejorar, kMando, enPartida ? kSalirJuego : kSalir};
         auto xDesl = [&](int i) { return rCaja(i).x + 8.0f; }; // deslizador del volumen
         const float wDesl = wCaja - 86.0f;
 
@@ -774,7 +808,7 @@ namespace
                 st.resaltado = encima;
             if (en.clic)
             {
-                if (encima >= 0 && *f.valor != encima)
+                if (encima >= 0 && *f.valor != encima && encima != f.bloqueado)
                 {
                     *f.valor = encima;
                     cambio = true;
@@ -783,7 +817,7 @@ namespace
             }
             else if (en.aceptar)
             {
-                if (*f.valor != st.resaltado)
+                if (*f.valor != st.resaltado && st.resaltado != f.bloqueado)
                 {
                     *f.valor = st.resaltado;
                     cambio = true;
@@ -808,7 +842,7 @@ namespace
                     if ((encima && en.clic) || (st.sel == i && en.aceptar))
                     {
                         st.sel = i;
-                        res = kElegirIso;
+                        res = f.accion == 2 ? kActualizar : kElegirIso;
                     }
                     continue;
                 }
@@ -844,8 +878,12 @@ namespace
                 else if (st.sel == i && en.dh)
                 {
                     const int k = static_cast<int>(f.nombres.size());
-                    *f.valor = ((*f.valor + en.dh) % k + k) % k;
-                    cambio = true;
+                    const int nuevo = ((*f.valor + en.dh) % k + k) % k;
+                    if (nuevo != f.bloqueado)
+                    {
+                        *f.valor = nuevo;
+                        cambio = true;
+                    }
                 }
             }
             for (int b = 0; b < kBotones; ++b)
@@ -943,6 +981,13 @@ namespace
                     v = g_iso.datos ? tr("Datos ya copiados", "Data already copied") : tr("Sin elegir: pulsa", "Not chosen: click");
                     cv = g_iso.datos ? Color{150, 230, 150, 255} : kOroClaro;
                 }
+#if !defined(PLATFORM_VITA)
+                if (f.accion == 2)
+                {
+                    v = "v" + sfnVersionActual() + tr("  ·  Buscar", "  ·  Check");
+                    cv = WHITE;
+                }
+#endif
                 txAjustado(g_fTexto, v.c_str(), rc.x + 12.0f, yv, tamValor, rc.width - 56.0f, cv);
                 DrawRectangleRec(Rectangle{rc.x + rc.width - 38.0f, rc.y + 5.0f, 1.0f, rc.height - 10.0f}, Color{84, 94, 146, 200});
                 tx(g_fTexto, "...", rc.x + rc.width - 29.0f, yv - 3.0f, tamValor, foco ? kOroClaro : kOro);
@@ -967,8 +1012,8 @@ namespace
             DrawRectangleGradientV(static_cast<int>(rc.x), static_cast<int>(rc.y), static_cast<int>(rc.width), static_cast<int>(rc.height),
                                    encimaCaja ? Color{44, 54, 104, 255} : Color{30, 38, 80, 255}, Color{16, 20, 48, 255});
             DrawRectangleLinesEx(rc, 1.0f, (foco || st.abierto == i) ? kOro : Color{84, 94, 146, 255});
-            const char *v = tr(f.nombres[static_cast<size_t>(std::clamp(*f.valor, 0, static_cast<int>(f.nombres.size()) - 1))]);
-            txAjustado(g_fTexto, v, rc.x + 12.0f, yv, tamValor, rc.width - 56.0f, WHITE);
+            const int kv = std::clamp(*f.valor, 0, static_cast<int>(f.nombres.size()) - 1);
+            txAjustado(g_fTexto, tr(f.nombres[static_cast<size_t>(kv)]), rc.x + 12.0f, yv, tamValor, rc.width - 56.0f, kv == f.bloqueado ? Color{255, 140, 120, 255} : WHITE);
             const float xa = rc.x + rc.width - 19.0f, ya = rc.y + rc.height * 0.5f;
             DrawRectangleRec(Rectangle{rc.x + rc.width - 38.0f, rc.y + 5.0f, 1.0f, rc.height - 10.0f}, Color{84, 94, 146, 200});
             const Color ca = (foco || st.abierto == i) ? kOroClaro : kOro;
@@ -983,8 +1028,8 @@ namespace
         const char *ayuda = st.sel < n ? tr(F(st.sel).ayuda)
                             : bFoco == kMando ? tr("Elige qué botón del mando y qué tecla hace cada cosa, la zona muerta de los sticks y el botón del mando que abre este menú.",
                                                    "Choose which controller button and key does each thing, the stick dead zone and the controller button that opens this menu.")
-                            : bFoco == kMejorar ? tr("Crea, paso a paso y a partir de tu propio disco, las texturas en alta definición y los vídeos a 1080p, e instala los subtítulos de los vídeos.",
-                                                     "Step by step, makes high-definition textures and 1080p videos from your own disc, and installs the video subtitles.")
+                            : bFoco == kMejorar ? tr("Crea, paso a paso y a partir de tu propio disco, las texturas en alta definición y los vídeos a 1080p, instala los subtítulos de los vídeos y añade las voces japonesas si tienes el disco japonés.",
+                                                     "Step by step, makes high-definition textures and 1080p videos from your own disc, installs the video subtitles and adds the Japanese voices if you own the Japanese disc.")
                                                 : tr("Flechas o mando: moverse y cambiar.  Intro o botón A/Cruz: desplegar o elegir.  Ratón: clic en una opción para ver sus valores.",
                                                      "Arrows or controller: move and change.  Enter or A/Cross button: open or choose.  Mouse: click an option to see its values.");
         const std::vector<std::string> lineas = partirLineas(g_fTexto, ayuda, tamAyuda, kW - 140.0f);
@@ -1059,7 +1104,8 @@ namespace
                     DrawRectangleGradientH(static_cast<int>(ri.x), static_cast<int>(ri.y), static_cast<int>(ri.width), static_cast<int>(ri.height), conAlfa(kOro, 110), conAlfa(kOro, 40));
                 if (k == *f.valor)
                     rombo(ri.x + 13.0f, ri.y + ri.height * 0.5f, 5.0f, kOroClaro);
-                tx(g_fTexto, tr(f.nombres[static_cast<size_t>(k)]), ri.x + 28.0f, ri.y + (kItem - tamValor) * 0.5f, tamValor, k == st.resaltado ? WHITE : kTextoClaro);
+                tx(g_fTexto, tr(f.nombres[static_cast<size_t>(k)]), ri.x + 28.0f, ri.y + (kItem - tamValor) * 0.5f, tamValor,
+                   k == f.bloqueado ? Color{118, 122, 144, 255} : k == st.resaltado ? WHITE : kTextoClaro);
             }
         }
         rlPopMatrix();
@@ -1653,11 +1699,11 @@ namespace
     struct BotonMejora
     {
         int paso;     // kSfnPaso*, o -1: volver
-        bool completo; // texturas: paquete completo
+        int modo;     // texturas: kSfnTex*; voces: 1 = carpeta
         Rectangle r;
     };
 
-    Boton menuMejorar(const Entrada &en, float W, float H, EstadoMenu &st)
+    Boton menuMejorar(const Entrada &en, float W, float H, bool enPartida, EstadoMenu &st)
     {
         cargarFuentes();
         const SfnMejoraEstado est = sfnMejoraEstado();
@@ -1673,16 +1719,16 @@ namespace
             g_mejUltimoPaso = est.paso;
             g_mejUltimoFin = est.fin;
             // Paso terminado bien: se activa la opcion que usa lo creado.
-            if (est.fin == 1 && (est.paso == kSfnPasoTexturas || est.paso == kSfnPasoVideos || est.paso == kSfnPasoSubtitulos))
+            if (est.fin == 1 && est.paso != kSfnPasoHerramientas)
             {
-                (est.paso == kSfnPasoTexturas ? g_op.texturas : est.paso == kSfnPasoVideos ? g_op.videosHd : g_op.subtitulos) = 1;
+                (est.paso == kSfnPasoTexturas ? g_op.texturas : est.paso == kSfnPasoVideos ? g_op.videosHd : est.paso == kSfnPasoVoces ? g_op.doblaje : g_op.subtitulos) = 1;
                 sfnOpcionesGuardar();
             }
         }
         g_mejEnCursoAntes = est.enCurso;
 
-        constexpr float kW = 1360.0f, yPasos = 144.0f, hPaso = 128.0f, sepPaso = 12.0f, hBot = 52.0f, hReg = 112.0f;
-        const float yNota = yPasos + 4.0f * (hPaso + sepPaso) - 2.0f, yVolver = yNota + hReg + 14.0f, kH = yVolver + 58.0f + 34.0f;
+        constexpr float kW = 1360.0f, yPasos = 138.0f, hPaso = 114.0f, sepPaso = 9.0f, hBot = 50.0f, hReg = 112.0f;
+        const float yNota = yPasos + static_cast<float>(kSfnPasos) * (hPaso + sepPaso), yVolver = yNota + hReg + 14.0f, kH = yVolver + 58.0f + 34.0f;
         const float s = std::min(W / kW, H / kH);
         const float ox = (W - kW * s) * 0.5f, oy = (H - kH * s) * 0.5f;
         const Vector2 m{(en.raton.x - ox) / s, (en.raton.y - oy) / s};
@@ -1691,18 +1737,28 @@ namespace
         std::vector<BotonMejora> bs;
         auto yP = [&](int p) { return yPasos + static_cast<float>(p) * (hPaso + sepPaso); };
         const float xBot = kW - 64.0f - 330.0f;
-        for (int p = 0; p < 4; ++p)
+        for (int p = 0; p < kSfnPasos; ++p)
         {
             const float yb = yP(p) + (hPaso - hBot) * 0.5f;
-            if (p == kSfnPasoTexturas && !(est.enCurso && est.paso == p))
+            // Texturas: rapida o completa y, si ya hay un paquete, debajo reparar caras y fondos (27-12). Voces: copia
+            // japonesa en ISO o en carpeta (modo 1).
+            if (p == kSfnPasoTexturas && g_inst.texturas > 0 && !(est.enCurso && est.paso == p))
             {
-                bs.push_back({p, false, Rectangle{xBot, yb, 160.0f, hBot}});
-                bs.push_back({p, true, Rectangle{xBot + 170.0f, yb, 160.0f, hBot}});
+                constexpr float hb = 44.0f, sep = 8.0f;
+                const float y1 = yP(p) + (hPaso - 2.0f * hb - sep) * 0.5f;
+                bs.push_back({p, kSfnTexRapida, Rectangle{xBot, y1, 160.0f, hb}});
+                bs.push_back({p, kSfnTexCompleta, Rectangle{xBot + 170.0f, y1, 160.0f, hb}});
+                bs.push_back({p, kSfnTexReparar, Rectangle{xBot, y1 + hb + sep, 330.0f, hb}});
+            }
+            else if ((p == kSfnPasoTexturas || p == kSfnPasoVoces) && !(est.enCurso && est.paso == p))
+            {
+                bs.push_back({p, 0, Rectangle{xBot, yb, 160.0f, hBot}});
+                bs.push_back({p, 1, Rectangle{xBot + 170.0f, yb, 160.0f, hBot}});
             }
             else
-                bs.push_back({p, false, Rectangle{xBot, yb, 330.0f, hBot}});
+                bs.push_back({p, 0, Rectangle{xBot, yb, 330.0f, hBot}});
         }
-        bs.push_back({-1, false, Rectangle{(kW - 340.0f) * 0.5f, yVolver, 340.0f, 58.0f}});
+        bs.push_back({-1, 0, Rectangle{(kW - 340.0f) * 0.5f, yVolver, 340.0f, 58.0f}});
         const int nb = static_cast<int>(bs.size());
         st.ms = std::clamp(st.ms, 0, nb - 1);
 
@@ -1713,7 +1769,7 @@ namespace
                 return tr("Falta la carpeta tools: vuelve a descomprimir toda la descarga.", "The tools folder is missing: unzip the whole download again.");
             if (est.enCurso && est.paso != p)
                 return tr("Espera a que termine el paso en marcha.", "Wait for the running step to finish.");
-            if ((p == kSfnPasoTexturas || p == kSfnPasoVideos) && !g_instDatos)
+            if ((p == kSfnPasoTexturas || p == kSfnPasoVideos || p == kSfnPasoVoces) && !g_instDatos)
                 return tr("Antes elige la ISO y pulsa JUGAR una vez: así se preparan los datos del juego.",
                           "First choose the ISO and press PLAY once: that prepares the game data.");
             if ((p == kSfnPasoTexturas || p == kSfnPasoVideos) && !g_inst.herramientas)
@@ -1747,10 +1803,18 @@ namespace
                 sfnMejoraCancelar();
             else if (falta(b.paso).empty())
             {
-                g_mejError.clear();
-                g_mejUltimoPaso = -1;
-                if (!sfnMejoraIniciar(b.paso, b.completo, ingles(), g_mejError))
-                    g_mejUltimoPaso = b.paso;
+                std::string origen;
+                if (b.paso == kSfnPasoVoces)
+                    origen = sfnElegirCopiaJaponesa(b.modo == 1, ingles()); // "" si se cancela: no se hace nada
+                if (b.paso != kSfnPasoVoces || !origen.empty())
+                {
+                    g_mejError.clear();
+                    g_mejUltimoPaso = -1;
+                    if (!sfnMejoraIniciar(b.paso, b.modo, ingles(), g_mejError, origen))
+                        g_mejUltimoPaso = b.paso;
+                    else // mientras corre, el paso tiene un solo boton (cancelar): el foco se queda en el
+                        st.ms = static_cast<int>(std::find_if(bs.begin(), bs.end(), [&](const BotonMejora &x) { return x.paso == b.paso; }) - bs.begin());
+                }
             }
         }
 
@@ -1759,6 +1823,8 @@ namespace
         rlPushMatrix();
         rlTranslatef(ox, oy, 0.0f);
         rlScalef(s, s, 1.0f);
+        if (enPartida)
+            DrawRectangleGradientV(0, 0, static_cast<int>(kW), static_cast<int>(kH), Color{16, 24, 58, 244}, Color{5, 6, 18, 244});
         marco(Rectangle{10.0f, 10.0f, kW - 20.0f, kH - 20.0f});
         const char *titulo = tr("MEJORAR VERSIÓN", "UPGRADE VERSION");
         const float tamT = 52.0f, espT = 7.0f, wT = anchoTx(g_fTitulo, titulo, tamT, espT);
@@ -1774,9 +1840,10 @@ namespace
                              "High-definition versions made on this PC from your own disc. Nothing from the game is downloaded.");
         txAjustado(g_fTexto, sub, std::max(40.0f, (kW - anchoTx(g_fTexto, sub, 20.0f)) * 0.5f), 104.0f, 20.0f, kW - 80.0f, kTextoGris);
 
-        static const Texto2 kTitulos[4] = {{"Herramientas de reescalado", "Upscaling tools"}, {"Texturas HD", "HD textures"},
-                                           {"Vídeos HD (1080p)", "HD videos (1080p)"}, {"Subtítulos de los vídeos", "Video subtitles"}};
-        static const Texto2 kDescr[4] = {
+        static const Texto2 kTitulos[kSfnPasos] = {{"Herramientas de reescalado", "Upscaling tools"}, {"Texturas HD", "HD textures"},
+                                           {"Vídeos HD (1080p)", "HD videos (1080p)"}, {"Subtítulos de los vídeos", "Video subtitles"},
+                                           {"Voces japonesas", "Japanese voices"}};
+        static const Texto2 kDescr[kSfnPasos] = {
             {"Descarga el reescalador con IA (Real-ESRGAN, licencia BSD) y sus modelos, unos 300 MB desde GitHub. Hace falta para los pasos 2 y 3.",
              "Downloads the AI upscaler (Real-ESRGAN, BSD licence) and its models, about 300 MB from GitHub. Needed for steps 2 and 3."},
             {"Rápida: menús, letras y retratos (minutos). Completa: las 8.494 texturas, 4 veces más detalladas (de 15 minutos a horas según la tarjeta, unos 2 GB). Necesita una tarjeta gráfica con Vulkan.",
@@ -1784,8 +1851,13 @@ namespace
             {"Los 26 vídeos del juego ampliados a 1080p con IA (una o varias horas, unos 1,5 GB). Los que ya estén hechos se ven aunque falten otros.",
              "The game's 26 videos upscaled to 1080p with AI (one or more hours, about 1.5 GB). Finished ones are used even if others are missing."},
             {"Subtítulos en inglés y español para los vídeos con voces. Se copian en un momento.",
-             "English and Spanish subtitles for the videos with voices. Copied in a moment."}};
-        for (int p = 0; p < 4; ++p)
+             "English and Spanish subtitles for the videos with voices. Copied in a moment."},
+            {"Elige tu propia copia de la versión japonesa (imagen ISO o carpeta con sus ficheros) y se extraen de ella las voces: diálogos, vídeos y gritos de combate (menos de un minuto, unos 420 MB).",
+             "Choose your own copy of the Japanese version (ISO image or folder with its files) and the voices are extracted from it: dialogue, videos and battle shouts (under a minute, about 420 MB)."}};
+        // Con texturas ya hechas: para que sirve cada boton.
+        static const Texto2 kDescrReparar = {"Reparar: rehace solo las caras y los fondos de los diálogos (si se ven cortes; hechas con la v1.01 o anterior). Rápida: menús, letras y caras. Completa: las 8.494 texturas, de 15 minutos a horas.",
+                                             "Repair: redoes only dialogue faces and backgrounds (if you see seams; made with v1.01 or earlier). Quick: menus, lettering and faces. Full: all 8,494 textures, 15 minutes to hours."};
+        for (int p = 0; p < kSfnPasos; ++p)
         {
             const float y0 = yP(p);
             const Rectangle tarjeta{40.0f, y0, kW - 80.0f, hPaso};
@@ -1800,10 +1872,10 @@ namespace
             std::snprintf(num, sizeof num, "%d", p + 1);
             tx(g_fTitulo, num, 84.0f - anchoTx(g_fTitulo, num, 26.0f) * 0.5f, y0 + hPaso * 0.5f - 14.0f, 26.0f, kOroClaro);
             const float xt = 130.0f, wt = xBot - xt - 24.0f;
-            tx(g_fTitulo, tr(kTitulos[p]), xt, y0 + 14.0f, 26.0f, kOroClaro, 2.0f);
-            const std::vector<std::string> ld = partirLineas(g_fTexto, tr(kDescr[p]), 18.5f, wt);
+            tx(g_fTitulo, tr(kTitulos[p]), xt, y0 + 9.0f, 25.0f, kOroClaro, 2.0f);
+            const std::vector<std::string> ld = partirLineas(g_fTexto, p == kSfnPasoTexturas && g_inst.texturas > 0 ? tr(kDescrReparar) : tr(kDescr[p]), 18.5f, wt);
             for (size_t i = 0; i < ld.size() && i < 2; ++i)
-                tx(g_fTexto, ld[i].c_str(), xt, y0 + 48.0f + static_cast<float>(i) * 22.0f, 18.5f, kTextoClaro);
+                tx(g_fTexto, ld[i].c_str(), xt, y0 + 39.0f + static_cast<float>(i) * 21.0f, 18.5f, kTextoClaro);
             // Estado
             std::string estado;
             Color ce = kTextoGris;
@@ -1839,7 +1911,7 @@ namespace
             }
             else if (g_mejUltimoPaso == p && g_mejUltimoFin == 3)
             {
-                estado = tr("Cancelado. Al repetirlo sigue donde lo dejó.", "Cancelled. Running it again resumes where it stopped.");
+                estado = p == kSfnPasoTexturas ? tr("Cancelado. Al repetirlo empieza de nuevo.", "Cancelled. Running it again starts over.") : tr("Cancelado. Al repetirlo sigue donde lo dejó.", "Cancelled. Running it again resumes where it stopped.");
                 ce = kOroClaro;
             }
             else
@@ -1867,6 +1939,14 @@ namespace
                     else
                         std::snprintf(t, sizeof t, "%s", tr("Sin crear.", "Not made yet."));
                     break;
+                case kSfnPasoVoces:
+                    hecho = g_inst.voces > 0;
+                    if (hecho)
+                        std::snprintf(t, sizeof t, tr("Instaladas: %d voces y %d vídeos. Se eligen en Juego > Doblaje.", "Installed: %d voices and %d videos. Choose them in Game > Voices."),
+                                      g_inst.voces, g_inst.vocesVideos);
+                    else
+                        std::snprintf(t, sizeof t, "%s", tr("Sin crear.", "Not made yet."));
+                    break;
                 default:
                     hecho = g_inst.subtitulos > 0;
                     if (hecho)
@@ -1885,7 +1965,7 @@ namespace
             }
             if (g_mejUltimoPaso == p && g_mejUltimoFin == 1 && !enMarcha)
                 estado = std::string(tr("Terminado.  ", "Finished.  ")) + estado;
-            txAjustado(g_fTexto, estado.c_str(), xt, y0 + hPaso - 32.0f, 19.5f, wt, ce);
+            txAjustado(g_fTexto, estado.c_str(), xt, y0 + hPaso - 31.0f, 19.5f, wt, ce);
             if (enMarcha)
             {
                 const Rectangle barra{xt, y0 + hPaso - 8.0f, wt, 5.0f};
@@ -1908,7 +1988,9 @@ namespace
             else if (cancelar)
                 nombre = tr("CANCELAR", "CANCEL");
             else if (bm.paso == kSfnPasoTexturas)
-                nombre = bm.completo ? tr("COMPLETA", "FULL") : tr("RÁPIDA", "QUICK");
+                nombre = bm.modo == kSfnTexReparar ? tr("REPARAR CARAS Y FONDOS", "REPAIR FACES & BACKGROUNDS") : bm.modo == kSfnTexCompleta ? tr("COMPLETA", "FULL") : tr("RÁPIDA", "QUICK");
+            else if (bm.paso == kSfnPasoVoces)
+                nombre = bm.modo == 1 ? tr("CARPETA...", "FOLDER...") : "ISO...";
             else if (bm.paso == kSfnPasoVideos)
                 nombre = g_inst.videos > 0 ? tr("CONTINUAR", "CONTINUE") : tr("CREAR", "CREATE");
             else
@@ -1950,7 +2032,7 @@ namespace
         DrawRectangleLinesEx(reg, 1.0f, conAlfa(kOroOscuro, 150));
         if (!est.registro.empty() && est.paso >= 0)
         {
-            const std::string cab = std::string(tr("Paso ", "Step ")) + std::to_string(est.paso + 1) + "  ·  " + tr(kTitulos[std::clamp(est.paso, 0, 3)]) +
+            const std::string cab = std::string(tr("Paso ", "Step ")) + std::to_string(est.paso + 1) + "  ·  " + tr(kTitulos[std::clamp(est.paso, 0, kSfnPasos - 1)]) +
                                     (est.enCurso ? "" : tr("  ·  terminado", "  ·  finished")) + "      tools\\work\\upgrade.log";
             tx(g_fTexto, cab.c_str(), reg.x + 16.0f, reg.y + 8.0f, 16.0f, conAlfa(kOro, 200));
             const size_t nl = std::min<size_t>(est.registro.size(), 4);
@@ -1978,8 +2060,8 @@ namespace
         }
         else
         {
-            const char *nota = tr("Todo se hace desde esta ventana: pulsa el botón de cada paso y aquí verás lo que va haciendo. Puedes volver y jugar mientras tanto (el PC irá más lento). Si cierras el juego o cancelas, al repetir el paso sigue donde lo dejó.",
-                                  "Everything happens in this window: press each step's button and its progress shows up here. You can go back and play meanwhile (the PC will be slower). If you close the game or cancel, running the step again resumes where it left off.");
+            const char *nota = tr("Todo se hace desde esta ventana: pulsa el botón de cada paso y aquí verás lo que va haciendo. Puedes volver y jugar mientras tanto (el PC irá más lento). Si cierras el juego o cancelas, al repetir el paso sigue donde lo dejó (el de texturas empieza de nuevo).",
+                                  "Everything happens in this window: press each step's button and its progress shows up here. You can go back and play meanwhile (the PC will be slower). If you close the game or cancel, running the step again resumes where it left off (the textures step starts over).");
             const std::vector<std::string> ln = partirLineas(g_fTexto, nota, 19.0f, reg.width - 60.0f);
             const float y0 = reg.y + (hReg - static_cast<float>(std::min<size_t>(ln.size(), 3)) * 25.0f) * 0.5f;
             for (size_t i = 0; i < ln.size() && i < 3; ++i)
@@ -2005,7 +2087,7 @@ namespace
         }
         if (st.enMejorar)
         {
-            if (menuMejorar(en, W, H, st) == kVolver)
+            if (menuMejorar(en, W, H, enPartida, st) == kVolver)
                 st.enMejorar = false;
             return kNinguno;
         }
@@ -2687,6 +2769,179 @@ void main()
     float g_fps = 0.0f;
 }
 
+#if !defined(PLATFORM_VITA)
+// SFN (27-12): pantalla "Actualizaciones" del lanzador (solo en la version publicada). Dibuja el estado y devuelve 1 si
+// se pulsa el boton principal (actualizar o volver a probar) y 2 si se vuelve o se cancela.
+static int sfnCuadroActualizar(const Entrada &en, float W, float H, const SfnActualizacion &a, int &foco)
+{
+    cargarFuentes();
+    fondo(W, H, GetTime());
+    constexpr float kW = 1152.0f, kH = 520.0f;
+    const float s = std::min(W / kW, H / kH), ox = (W - kW * s) * 0.5f, oy = (H - kH * s) * 0.5f;
+    const Vector2 m{(en.raton.x - ox) / s, (en.raton.y - oy) / s};
+    sinCaras(true);
+    rlPushMatrix();
+    rlTranslatef(ox, oy, 0.0f);
+    rlScalef(s, s, 1.0f);
+    marco(Rectangle{10.0f, 10.0f, kW - 20.0f, kH - 20.0f});
+    const char *titulo = tr("ACTUALIZACIONES", "UPDATES");
+    const float tamT = 46.0f, espT = 7.0f, wT = anchoTx(g_fTitulo, titulo, tamT, espT);
+    tx(g_fTitulo, titulo, (kW - wT) * 0.5f, 34.0f, tamT, kOro, espT);
+    auto centrado = [&](const char *t, float y, float tam, Color c)
+    {
+        const std::vector<std::string> ls = partirLineas(g_fTexto, t, tam, kW - 200.0f);
+        for (size_t i = 0; i < ls.size() && i < 4; ++i)
+            tx(g_fTexto, ls[i].c_str(), (kW - anchoTx(g_fTexto, ls[i].c_str(), tam)) * 0.5f, y + static_cast<float>(i) * (tam + 5.0f), tam, c);
+    };
+    char t[320];
+    const char *principal = nullptr, *volver = tr("VOLVER", "BACK");
+    bool barra = false;
+    switch (a.fase)
+    {
+    case kSfnActBuscando:
+        centrado(tr("Buscando en GitHub si hay una versión nueva...", "Checking GitHub for a new version..."), 170.0f, 26.0f, kOroClaro);
+        volver = tr("CANCELAR", "CANCEL");
+        break;
+    case kSfnActAlDia:
+        centrado(tr("Tienes la última versión", "You have the latest version"), 160.0f, 28.0f, Color{150, 230, 150, 255});
+        std::snprintf(t, sizeof t, tr("Esta es la v%s y no hay ninguna más nueva en GitHub.", "This is v%s and there is nothing newer on GitHub."), sfnVersionActual().c_str());
+        centrado(t, 214.0f, 22.0f, kTextoClaro);
+        break;
+    case kSfnActHayNueva:
+        std::snprintf(t, sizeof t, tr("Hay una versión nueva: v%s", "New version available: v%s"), a.version.c_str());
+        centrado(t, 130.0f, 28.0f, kOroClaro);
+        std::snprintf(t, sizeof t, tr("Tienes la v%s. Se descargarán %.0f MB de GitHub y el programa se volverá a abrir solo.",
+                                      "You have v%s. %.0f MB will be downloaded from GitHub and the program will reopen by itself."), sfnVersionActual().c_str(), a.megas);
+        centrado(t, 184.0f, 22.0f, kTextoClaro);
+        centrado(tr("Tus partidas, tus opciones y las texturas, vídeos y voces que hayas creado no se tocan. Si juegas en español, conserva la ISO: puede hacer falta para preparar otra vez los textos.",
+                    "Your saves, your settings and the textures, videos and voices you have made are not touched. If you play in Spanish, keep the ISO: it may be needed to prepare the text again."),
+                 262.0f, 20.0f, kTextoGris);
+        principal = tr("ACTUALIZAR", "UPDATE");
+        break;
+    case kSfnActDescargando:
+        std::snprintf(t, sizeof t, tr("Descargando la v%s", "Downloading v%s"), a.version.c_str());
+        centrado(t, 150.0f, 26.0f, kOroClaro);
+        std::snprintf(t, sizeof t, "%.1f / %.1f MB", a.megas * a.progreso, a.megas);
+        centrado(t, 200.0f, 21.0f, kTextoClaro);
+        barra = true;
+        volver = tr("CANCELAR", "CANCEL");
+        break;
+    case kSfnActExtrayendo:
+        centrado(tr("Descarga comprobada. Descomprimiendo...", "Download verified. Unzipping..."), 150.0f, 26.0f, kOroClaro);
+        barra = true;
+        volver = tr("CANCELAR", "CANCEL");
+        break;
+    case kSfnActInstalando:
+        centrado(tr("Cambiando los ficheros del programa. No lo cierres.", "Replacing the program files. Do not close it."), 150.0f, 26.0f, kOroClaro);
+        barra = true;
+        volver = nullptr;
+        break;
+    case kSfnActInstalada:
+        std::snprintf(t, sizeof t, tr("Actualizado a la v%s", "Updated to v%s"), a.version.c_str());
+        centrado(t, 170.0f, 28.0f, Color{150, 230, 150, 255});
+        centrado(tr("Abriendo la versión nueva...", "Opening the new version..."), 224.0f, 22.0f, kTextoClaro);
+        volver = nullptr;
+        break;
+    case kSfnActError:
+        centrado(tr("No se ha podido actualizar", "The update could not be done"), 140.0f, 28.0f, Color{255, 150, 130, 255});
+        centrado(a.error.c_str(), 196.0f, 22.0f, kTextoClaro);
+        principal = tr("PROBAR OTRA VEZ", "TRY AGAIN");
+        break;
+    default: break;
+    }
+    if (barra)
+    {
+        const Rectangle r{176.0f, 262.0f, kW - 352.0f, 26.0f};
+        DrawRectangleRec(r, Color{24, 30, 64, 255});
+        DrawRectangleRec(Rectangle{r.x + 2.0f, r.y + 2.0f, (r.width - 4.0f) * std::clamp(a.progreso, 0.0f, 1.0f), r.height - 4.0f}, kOro);
+        DrawRectangleLinesEx(r, 1.0f, kOroOscuro);
+        std::snprintf(t, sizeof t, "%d %%", static_cast<int>(std::clamp(a.progreso, 0.0f, 1.0f) * 100.0f));
+        centrado(t, 300.0f, 21.0f, WHITE);
+    }
+    // Botones: el principal (si lo hay) y volver o cancelar.
+    int res = 0;
+    const char *nombres[2] = {principal, volver};
+    const int cuantos = (principal ? 1 : 0) + (volver ? 1 : 0);
+    if (cuantos == 2 && en.dh)
+        foco ^= 1;
+    if (!principal)
+        foco = 1;
+    float x = (kW - (static_cast<float>(cuantos) * 330.0f - 30.0f)) * 0.5f;
+    for (int b = 0; b < 2; ++b)
+    {
+        if (!nombres[b])
+            continue;
+        const Rectangle r{x, 400.0f, 300.0f, 58.0f};
+        x += 330.0f;
+        const bool encima = CheckCollisionPointRec(m, r);
+        if (encima && en.ratonMovido)
+            foco = b;
+        const bool con = foco == b;
+        DrawRectangleGradientV(static_cast<int>(r.x), static_cast<int>(r.y), static_cast<int>(r.width), static_cast<int>(r.height),
+                               b == 0 ? (con ? Color{255, 238, 180, 255} : Color{206, 172, 98, 255}) : (con ? Color{52, 62, 116, 255} : Color{28, 34, 72, 255}),
+                               b == 0 ? (con ? Color{214, 170, 84, 255} : Color{140, 106, 50, 255}) : Color{14, 18, 42, 255});
+        DrawRectangleLinesEx(r, 1.0f, con ? kOroClaro : kOroOscuro);
+        if (con)
+            DrawRectangleLinesEx(Rectangle{r.x - 4.0f, r.y - 4.0f, r.width + 8.0f, r.height + 8.0f}, 1.0f, conAlfa(kOro, 150));
+        botonTexto(nombres[b], r, b == 0 ? Color{34, 24, 8, 255} : con ? kOroClaro : kTextoClaro, 25.0f);
+        if ((encima && en.clic) || (con && en.aceptar))
+            res = b + 1;
+    }
+    if (volver && en.cancelar)
+        res = 2;
+    rlPopMatrix();
+    sinCaras(false);
+    return res;
+}
+
+// Devuelve 0 para volver al lanzador y -1 si hay que cerrar el programa (ventana cerrada o version nueva abierta).
+static int sfnPantallaActualizar()
+{
+    const bool ingles = g_op.idioma == 0;
+    int foco = 0;
+    double tInstalada = -1.0;
+    sfnActualizarBuscar(ingles);
+    while (true)
+    {
+        const SfnActualizacion a = sfnActualizarEstado();
+        if (WindowShouldClose())
+        {
+            sfnActualizarCancelar(); // si esta cambiando ficheros, espera a que acabe
+            return -1;
+        }
+        BeginDrawing();
+        const int r = sfnCuadroActualizar(leerEntrada(), static_cast<float>(GetScreenWidth()), static_cast<float>(GetScreenHeight()), a, foco);
+        EndDrawing();
+        if (a.fase == kSfnActInstalada)
+        {
+            if (tInstalada < 0.0)
+                tInstalada = GetTime();
+            if (GetTime() - tInstalada > 1.5)
+            {
+                sfnOpcionesGuardar();
+                sfnActualizarReiniciar();
+                return -1;
+            }
+            continue;
+        }
+        if (r == 2)
+        {
+            sfnActualizarCancelar();
+            if (sfnActualizarEstado().fase == kSfnActInstalada)
+                continue; // se pulso cancelar justo cuando ya se estaba instalando
+            return 0;
+        }
+        if (r == 1 && a.fase == kSfnActHayNueva)
+        {
+            foco = 1;
+            sfnActualizarInstalar(ingles);
+        }
+        else if (r == 1 && a.fase == kSfnActError)
+            sfnActualizarBuscar(ingles);
+    }
+}
+#endif
+
 bool sfnLanzadorCaptura()
 {
     static const bool s = existe("sfn_lanzador_captura.txt");
@@ -2784,25 +3039,44 @@ static void sfnLanzadorCapturar()
     st.ms = 6;
     foto("lanzador_mejorar_en.png", false, st);
     g_op.idioma = 1;
-    // Con "mejora N" en sfn_lanzador_captura.txt: hace de verdad el paso N (0 herramientas ... 3 subtitulos) sin
+    // 19-12: la misma en la partida y el desplegable del doblaje.
+    st.instaladoT = -100.0;
+    st.ms = 5;
+    foto("lanzador_partida_mejorar_es.png", true, st);
+    for (int l = 0; l < 2; ++l)
+    {
+        g_op.idioma = l;
+        const std::vector<Fila> fs = filas(true);
+        for (int i = 0; i < static_cast<int>(fs.size()); ++i)
+            if (fs[static_cast<size_t>(i)].valor == &g_op.doblaje)
+            {
+                EstadoMenu sd;
+                sd.sel = sd.abierto = i;
+                foto(l ? "lanzador_partida_doblaje_es.png" : "lanzador_partida_doblaje_en.png", true, sd);
+            }
+    }
+    // Con "mejora N [origen]" en sfn_lanzador_captura.txt: hace de verdad el paso N (0 herramientas ... 4 voces) sin
     // ventana y captura la pantalla a los 6 s y al terminar (como mucho 15 min).
     int pasoPrueba = -1;
+    std::string origenPrueba;
     if (FILE *f = std::fopen("sfn_lanzador_captura.txt", "r"))
     {
-        char pal[32] = {};
-        if (std::fscanf(f, "%31s %d", pal, &pasoPrueba) != 2 || std::strcmp(pal, "mejora") != 0)
+        char pal[32] = {}, ori[260] = {};
+        const int n = std::fscanf(f, "%31s %d %259[^\r\n]", pal, &pasoPrueba, ori);
+        origenPrueba = ori;
+        if (n < 2 || std::strcmp(pal, "mejora") != 0)
             pasoPrueba = -1;
         std::fclose(f);
     }
     if (pasoPrueba >= 0)
     {
         std::string err;
-        if (!sfnMejoraIniciar(pasoPrueba, false, false, err))
+        if (!sfnMejoraIniciar(pasoPrueba, origenPrueba == "reparar" ? kSfnTexReparar : kSfnTexRapida, false, err, origenPrueba))
             std::fprintf(stderr, "[sfn:opciones] prueba de mejora: %s\n", err.c_str());
         st = EstadoMenu{};
         st.enMejorar = true;
         st.instaladoT = -100.0;
-        st.ms = pasoPrueba + (pasoPrueba >= 2 ? 1 : 0);
+        st.ms = pasoPrueba;
         foto("lanzador_mejorar_es.png", false, st); // arma g_mejEnCursoAntes
         const double t0 = GetTime();
         bool marcha = false;
@@ -2822,6 +3096,82 @@ static void sfnLanzadorCapturar()
         foto("lanzador_mejorar_fin_es.png", false, st);
         std::fprintf(stderr, "[sfn:opciones] prueba de mejora: %.0f s\n", GetTime() - t0);
     }
+#if !defined(PLATFORM_VITA)
+    // SFN (27-12): pantalla de actualizaciones en todos sus estados. Con "actualiza [cancela]" en
+    // sfn_lanzador_captura.txt hace ademas una actualizacion de verdad (ver sfn_actualizar_prueba.txt en sfn_update.cpp).
+    {
+        auto cuadro = [&](const std::string &nombre, const SfnActualizacion &a, int foco)
+        {
+            BeginTextureMode(rt);
+            sfnCuadroActualizar(Entrada{}, static_cast<float>(w), static_cast<float>(h), a, foco);
+            EndTextureMode();
+            Image im = LoadImageFromTexture(rt.texture);
+            ImageFlipVertical(&im);
+            ImageFormat(&im, PIXELFORMAT_UNCOMPRESSED_R8G8B8);
+            ExportImage(im, nombre.c_str());
+            UnloadImage(im);
+        };
+        char pal[32] = {}, op[32] = {};
+        if (FILE *f = std::fopen("sfn_lanzador_captura.txt", "r"))
+        {
+            if (std::fscanf(f, "%31s %31s", pal, op) < 1)
+                pal[0] = 0;
+            std::fclose(f);
+        }
+        if (std::strcmp(pal, "actualiza") != 0)
+        {
+            SfnActualizacion a;
+            a.version = "1.03";
+            a.megas = 48.8;
+            a.progreso = 0.37f;
+            for (int l = 0; l < 2; ++l)
+            {
+                g_op.idioma = l;
+                for (int fase = kSfnActBuscando; fase <= kSfnActError; ++fase)
+                {
+                    a.fase = fase;
+                    a.error = tr("No se ha podido conectar con GitHub. Mira que haya conexión a Internet y prueba otra vez. (12007)",
+                                 "Could not connect to GitHub. Check the Internet connection and try again. (12007)");
+                    cuadro(std::string("lanzador_actualizar_") + (l ? "es_" : "en_") + std::to_string(fase) + ".png", a, 0);
+                }
+            }
+        }
+        else
+        {
+            const bool cancela = std::strcmp(op, "cancela") == 0;
+            auto esperar = [](int f1, int f2)
+            {
+                const double t0 = GetTime();
+                while (GetTime() - t0 < 120.0)
+                {
+                    const int f = sfnActualizarEstado().fase;
+                    if (f != f1 && f != f2 && f != kSfnActExtrayendo && f != kSfnActInstalando)
+                        break;
+                    WaitTime(0.02);
+                }
+            };
+            sfnActualizarBuscar(g_op.idioma == 0);
+            esperar(kSfnActBuscando, kSfnActBuscando);
+            SfnActualizacion a = sfnActualizarEstado();
+            std::fprintf(stderr, "[sfn:actualizar] prueba: buscar -> fase %d version '%s' %.1f MB '%s'\n", a.fase, a.version.c_str(), a.megas, a.error.c_str());
+            if (a.fase == kSfnActHayNueva)
+            {
+                sfnActualizarInstalar(g_op.idioma == 0);
+                if (cancela)
+                {
+                    WaitTime(0.5);
+                    sfnActualizarCancelar();
+                }
+                esperar(kSfnActDescargando, kSfnActDescargando);
+                a = sfnActualizarEstado();
+                std::fprintf(stderr, "[sfn:actualizar] prueba: instalar -> fase %d '%s'\n", a.fase, a.error.c_str());
+                if (a.fase == kSfnActInstalada)
+                    std::fprintf(stderr, "[sfn:actualizar] prueba: reiniciar -> %d\n", sfnActualizarReiniciar() ? 1 : 0);
+            }
+        }
+        g_op.idioma = 1;
+    }
+#endif
     UnloadRenderTexture(rt);
     std::fprintf(stderr, "[sfn:opciones] capturas del lanzador guardadas\n");
 }
@@ -2991,6 +3341,14 @@ bool sfnLanzador()
             actualizarIso();
             continue;
         }
+#if !defined(PLATFORM_VITA)
+        if (b == kActualizar)
+        {
+            if (sfnPantallaActualizar() < 0)
+                break;
+            continue;
+        }
+#endif
         if (b == kJugar && sfnModoRelease())
         {
             const int r = sfnPrepararDatos(est);
@@ -3011,6 +3369,75 @@ bool sfnLanzador()
     sfnOpcionesGuardar();
     g_dibujoAlArrancar = g_op.dibujo == 0;
     return jugar;
+}
+
+// SFN (27-12): "Cargando" mientras la grafica prepara los programas de dibujo (sfnGsGpuPreparar). Casi siempre dura una
+// decima; tras actualizar el juego o el driver, de 10 s a 1 min. El aviso largo solo sale si tarda mas de medio segundo.
+// Hay drivers que hacen esperar a las ordenes de dibujo de un contexto mientras otro compila: si un cuadro tarda mas de
+// 1 s, se deja de dibujar y solo se atiende a la ventana, para que Windows no la de por colgada.
+void sfnPantallaCargando(void (*trabajo)())
+{
+    auto dibujar = [](double t)
+    {
+        cargarFuentes();
+        BeginDrawing();
+        const float W = static_cast<float>(GetScreenWidth()), H = static_cast<float>(GetScreenHeight());
+        const float s = std::min(W / 1152.0f, H / 720.0f);
+        fondo(W, H, GetTime());
+        auto centrado = [&](const char *txt, float y, float tam, Color c)
+        { tx(g_fTexto, txt, (W - anchoTx(g_fTexto, txt, tam * s)) * 0.5f, H * 0.5f + y * s, tam * s, c); };
+        centrado(tr("Cargando...", "Loading..."), -40.0f, 34.0f, kOroClaro);
+        if (t > 0.5)
+        {
+            centrado(tr("La tarjeta gráfica está preparando el juego. Puede tardar un minuto.",
+                        "The graphics card is getting the game ready. This can take a minute."), 20.0f, 22.0f, kTextoClaro);
+            centrado(tr("Solo pasa la primera vez y después de actualizar.", "This only happens the first time and after an update."), 52.0f, 19.0f, kTextoGris);
+            const float an = 320.0f * s, x = (W - an) * 0.5f, y = H * 0.5f + 104.0f * s, tr3 = an * 0.25f;
+            const float f = 0.5f - 0.5f * std::cos(static_cast<float>(t) * 2.0f);
+            DrawRectangleRec(Rectangle{x, y, an, 6.0f * s}, Color{24, 30, 64, 255});
+            DrawRectangleRec(Rectangle{x + (an - tr3) * f, y, tr3, 6.0f * s}, kOro);
+        }
+        EndDrawing();
+    };
+    dibujar(0.0);
+    dibujar(0.0);
+    std::atomic<bool> listo{false};
+    std::thread h([&] { trabajo(); listo.store(true, std::memory_order_release); });
+    const auto t0 = std::chrono::steady_clock::now();
+    auto seg = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+    double peor = 0.0;
+    int cuadros = 0;
+    bool dibujo = true, capturada = false;
+    while (!listo.load(std::memory_order_acquire))
+    {
+        const double a = seg();
+        if (dibujo && a > 0.5)
+        {
+            dibujar(a);
+            ++cuadros;
+            if (!capturada && a > 3.0 && !sfnModoRelease() && existe("sfn_capturas.txt"))
+            {
+                capturada = true;
+                TakeScreenshot("cargando.png");
+            }
+        }
+        else
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            PollInputEvents();
+        }
+        const double dur = seg() - a;
+        peor = std::max(peor, dur);
+        if (dur > 1.0 && !capturada)
+            dibujo = false;
+        if (WindowShouldClose()) // la preparacion no se puede cortar a medias; las opciones ya estan guardadas
+        {
+            std::fflush(stderr);
+            std::_Exit(0);
+        }
+    }
+    h.join();
+    std::fprintf(stderr, "[sfn:cargando] %.1f s, %d cuadros, la mayor espera %.2f s\n", seg(), cuadros, peor);
 }
 
 // 16:9 durante la partida: el parche de PCSX2 cambia el aspecto que el juego guarda en cada camara al crearla
@@ -3139,7 +3566,7 @@ void sfnTeclasPartida()
     if (IsKeyPressed(KEY_F1) || botonMenu)
     {
         g_estMenu.abierto = g_estMenu.arrastra = g_estMenu.captura = -1;
-        g_estMenu.enMando = g_estMenu.arrastraZona = false;
+        g_estMenu.enMando = g_estMenu.enMejorar = g_estMenu.arrastraZona = false;
         g_sfnMenuAbierto.store(!g_sfnMenuAbierto.load());
     }
     if (IsKeyPressed(KEY_F11)) // (Alt+Intro no: Intro es START del mando)
@@ -3371,11 +3798,15 @@ namespace
     };
     std::vector<Subtitulo> g_subs;
     int g_subsVideo = -2, g_subsIdioma = -1;
+    bool g_subsJapones = false;
 
-    void cargarSubtitulos(int id)
+    // Con el sonido japones (27-12) se usa video_NN.ja.srt: las mismas frases con los tiempos de las voces japonesas. Si no
+    // esta en videos_hd se toma de tools\subtitles, que va con el juego: asi no hay que reinstalar los subtitulos.
+    void cargarSubtitulos(int id, bool japones)
     {
-        if (id == g_subsVideo && g_op.idioma == g_subsIdioma)
+        if (id == g_subsVideo && g_op.idioma == g_subsIdioma && japones == g_subsJapones)
             return;
+        g_subsJapones = japones;
         g_subsVideo = id;
         g_subsIdioma = g_op.idioma;
         g_subs.clear();
@@ -3384,6 +3815,19 @@ namespace
         FILE *f = std::fopen(ruta, "rb");
         if (!f)
             return;
+        if (japones)
+            for (const char *dir : {"videos_hd", "tools"})
+            {
+                char rutaJa[96];
+                std::snprintf(rutaJa, sizeof rutaJa, "%s\\subtitles\\%s\\video_%02d.ja.srt", dir, g_op.idioma == 1 ? "es" : "en", id);
+                if (FILE *fj = std::fopen(rutaJa, "rb"))
+                {
+                    std::fclose(f);
+                    f = fj;
+                    std::memcpy(ruta, rutaJa, sizeof ruta);
+                    break;
+                }
+            }
         char linea[512];
         Subtitulo *actual = nullptr;
         while (std::fgets(linea, sizeof linea, f))
@@ -3412,7 +3856,7 @@ namespace
     // Texto blanco con borde negro, centrado en la parte baja de la imagen del video.
     void dibujarSubtitulo(const SfnVideoInfo &vi, const Rectangle &dst)
     {
-        cargarSubtitulos(vi.id);
+        cargarSubtitulos(vi.id, vi.japones);
         const Subtitulo *sub = nullptr;
         for (const Subtitulo &s : g_subs)
             if (vi.t >= s.desde && vi.t < s.hasta)

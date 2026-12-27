@@ -1,7 +1,8 @@
 ﻿param(
-  [ValidateSet("tools", "textures", "videos", "subtitles")] [string]$Step = "textures",
-  [ValidateSet("quick", "full")] [string]$Mode = "full",      # textures: quick = menus, lettering, portraits; full = all
+  [ValidateSet("tools", "textures", "videos", "subtitles", "voices")] [string]$Step = "textures",
+  [ValidateSet("quick", "full", "repair")] [string]$Mode = "full",   # textures: quick = menus, lettering, portraits; full = all; repair = redo the dialogue portraits and backgrounds of a finished pack
   [ValidateSet("en", "es")] [string]$Language = "en",
+  [string]$Source = "",   # voices: your copy of the Japanese version (ISO image, or folder with its files)
   [switch]$Launcher   # started by the launcher: no window, output goes to tools\work\upgrade.log, never waits for a key
 )
 # Shining Force Neo (PC) - the steps behind the launcher's UPGRADE VERSION screen. The launcher runs each step without
@@ -13,6 +14,8 @@
 #   textures   game\DIRIMAGE.DAT -> tools\work\textures (entries, extracted PNGs, x4 versions) -> textures_hd\
 #   videos     game\SFBGM.AFS -> tools\work\videos\originals -> videos_hd\video_NN.mp4 (1080p)
 #   subtitles  tools\subtitles\<en|es>\*.srt -> videos_hd\subtitles\
+#   voices     the player's own copy of the Japanese version (-Source) -> voices_jp\ (voices, sound of the videos and
+#              battle shouts). Nothing is written to the game's files or to the Japanese copy.
 # Every step can be run again: finished work is kept and it resumes where it stopped.
 # Can also be run by hand from the game folder, e.g.:
 #   powershell -ExecutionPolicy Bypass -File tools\upgrade.ps1 -Step textures -Mode full -Language en
@@ -131,18 +134,72 @@ function Step-Tools {
   Set-Status 1 (T "Tools installed." "Herramientas instaladas.") "ok"
 }
 
+# Repair (27-12): redoes only the dialogue portraits and backgrounds of a pack that is already made (textures\repair.ps1).
+function Repair-Textures($game, $entries, $originals, $x4, $pack) {
+  if (-not (Get-ChildItem $pack -Filter *.png -File -ErrorAction SilentlyContinue | Select-Object -First 1)) { throw (T "There are no HD textures to repair: make them first (Quick or Full)." "No hay texturas HD que reparar: hazlas antes (Rápida o Completa).") }
+  if (-not (Test-Path (Join-Path $originals "indice.csv"))) {
+    Set-Status 0.01 (T "Reading DIRIMAGE.DAT from your disc..." "Leyendo DIRIMAGE.DAT de tu disco...")
+    & (Join-Path $PSScriptRoot "textures\split_dirimage.ps1") -gameDir $game -outputDir $entries
+    Set-Status 0.02 (T "Extracting the textures..." "Extrayendo las texturas...")
+    & (Join-Path $PSScriptRoot "textures\extract_textures.ps1") -dir $entries -out $originals
+  }
+  Set-Status 0.03 (T "Preparing the portraits..." "Preparando las caras...")
+  $keys = @{}; Get-ChildItem $pack -Filter *.png -File | ForEach-Object { $keys[$_.BaseName] = $true }
+  $withBg = [bool](Import-Csv (Join-Path $originals "indice.csv") -Delimiter ';' | Where-Object { $_.nombre -match '^[es]BG\d' -and $keys.ContainsKey($_.clave) } | Select-Object -First 1)
+  $stop = "$status.stop"; Remove-Item -Force $stop -ErrorAction SilentlyContinue
+  $msgs = @((T "Repairing portraits" "Reparando caras"), (T "Repairing backgrounds" "Reparando fondos"), (T "Saving the repaired textures..." "Guardando las texturas reparadas..."))
+  $mon = Start-Job -ArgumentList $x4, $withBg, $status, $stop, $msgs, ([DateTime]::UtcNow) -ScriptBlock {
+    param($x4, $withBg, $status, $stop, $msgs, $start)
+    $utf8 = New-Object Text.UTF8Encoding $false
+    # Folders left by a cancelled run are older than $start and do not count.
+    function Count($d) { @(Get-ChildItem $d -Filter *.png -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $start }).Count }
+    $share = if ($withBg) { 0.36 } else { 0.9 }   # part of the time that the portraits take
+    $max = 0.03; $totP = 0; $totB = 0; $text = ""
+    while (-not (Test-Path $stop)) {
+      $p = 0; $left = 0; $done = 0; $dp = Join-Path $x4 "_retratos"
+      foreach ($d in @(Get-ChildItem $x4 -Directory -Filter "_fondos_*" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "*_x4" })) {
+        $left += Count $d.FullName; $done += [Math]::Max((Count "$($d.FullName)_x4\_ia"), (Count "$($d.FullName)_x4"))
+      }
+      $inP = Count $dp
+      if ($left) {
+        $totB = [Math]::Max($totB, $left); $n = [Math]::Max(0, $totB - $left + $done)
+        $p = $share + (0.94 - $share) * $n / $totB; $text = "$($msgs[1]): $n / $totB"
+      } elseif ($inP) {
+        $totP = [Math]::Max($totP, $inP); $n = [Math]::Max((Count "${dp}_x4\_ia"), (Count "${dp}_x4"))
+        $p = 0.03 + ($share - 0.03) * $n / $totP; $text = "$($msgs[0]): $n / $totP"
+      } elseif ($totB -or ($totP -and -not $withBg)) { $p = 0.95; $text = $msgs[2] }
+      $max = [Math]::Max($max, $p)
+      if ($text) { try { [IO.File]::WriteAllLines("$status.tmp", [string[]]@("progress=$($max.ToString('0.000', [Globalization.CultureInfo]::InvariantCulture))", "text=$text"), $utf8); Move-Item -Force "$status.tmp" $status } catch {} }
+      Start-Sleep -Seconds 2
+    }
+  }
+  try { & (Join-Path $PSScriptRoot "textures\repair.ps1") -originals $originals -work $x4 -pack $pack }
+  finally { Set-Content $stop ""; Wait-Job $mon -Timeout 10 | Out-Null; Remove-Job -Force $mon; Remove-Item -Force $stop -ErrorAction SilentlyContinue }
+  $info = Join-Path $pack "pack_info.txt"
+  $full = $withBg -or ((Test-Path $info) -and (Select-String -Path $info -Pattern '^mode=full' -Quiet))
+  @("mode=$(if ($full) { 'full' } else { 'quick' })", "count=$(@(Get-ChildItem $pack -Filter *.png -File).Count)", "date=$(Get-Date -Format 'yyyy-MM-dd HH:mm')") | Set-Content -Encoding ASCII $info
+  $what = if ($withBg) { T "Portraits and backgrounds repaired." "Caras y fondos reparados." } else { T "Portraits repaired." "Caras reparadas." }
+  Set-Status 1 $what "ok"
+}
+
 function Step-Textures {
   $game = Get-GameDir
   $tw = Join-Path $PSScriptRoot "work\textures"
   $entries = Join-Path $tw "dirimage"; $originals = Join-Path $tw "originals"; $x4 = Join-Path $tw "x4"
   $pack = Join-Path $root "textures_hd"
+  if ($Mode -eq "repair") { Repair-Textures $game $entries $originals $x4 $pack; return }
   Set-Status 0.01 (T "Reading DIRIMAGE.DAT from your disc..." "Leyendo DIRIMAGE.DAT de tu disco...")
   & (Join-Path $PSScriptRoot "textures\split_dirimage.ps1") -gameDir $game -outputDir $entries
   if (-not (Test-Path (Join-Path $originals "indice.csv"))) {
     Set-Status 0.04 (T "Extracting the textures..." "Extrayendo las texturas...")
     & (Join-Path $PSScriptRoot "textures\extract_textures.ps1") -dir $entries -out $originals
   }
-  $groups = if ($Mode -eq "quick") { @("soft", "layers", "portraits") } else { @("soft", "layers", "portraits", "rest", "detail") }
+  # 27-12: quick over a full pack also renews the dialogue backgrounds (v1.02 upscales them whole), and the pack stays "full".
+  $info = Join-Path $pack "pack_info.txt"
+  $hadFull = ((Test-Path $info) -and (Select-String -Path $info -Pattern '^mode=full' -Quiet)) -or
+             ((Test-Path $x4) -and [bool](Get-ChildItem $x4 -Filter "eBG*.png" -File | Select-Object -First 1))
+  $groups = if ($Mode -ne "quick") { @("soft", "layers", "portraits", "rest", "detail") } elseif ($hadFull) { @("soft", "layers", "portraits", "backgrounds") } else { @("soft", "layers", "portraits") }
+  $packMode = if ($hadFull) { "full" } else { $Mode }
   # Expected number of x4 PNGs, for the progress bar (same groups as build_pack.ps1).
   $all = Import-Csv (Join-Path $originals "indice.csv") -Delimiter ';' | Sort-Object clave -Unique
   $total = @($all.png | Sort-Object -Unique).Count
@@ -150,17 +207,32 @@ function Step-Textures {
     $multi = @{}; $all | Group-Object hash_datos | Where-Object { @($_.Group.png | Sort-Object -Unique).Count -gt 1 } | ForEach-Object { $multi[$_.Name] = $true }
     $total = @($all | Where-Object { $_.psm -eq "1b" -or $_.psm -eq "24" -or $_.nombre -match 'kage|shadow|light|lite|_sd(\d|$)|_SD|^(fPC|fNPC|fMon|fEXTRA|sPC|sNPC|sMON|face_image)' -or $multi.ContainsKey($_.hash_datos) } | ForEach-Object png | Sort-Object -Unique).Count
   }
-  # Progress: a background job counts the finished x4 PNGs (and the ones the AI is writing).
+  # Progress: a background job counts the x4 PNGs made since this step started (older ones do not count: when repeating the
+  # step they are all there from the beginning) and the ones the AI is writing.
   $stop = "$status.stop"; Remove-Item -Force $stop -ErrorAction SilentlyContinue
-  $msg = T "Upscaling textures" "Reescalando texturas"
-  $mon = Start-Job -ArgumentList $x4, $total, $status, $stop, $msg -ScriptBlock {
-    param($x4, $total, $status, $stop, $msg)
+  $msgs = @((T "Upscaling textures" "Reescalando texturas"), (T "Preparing the next textures" "Preparando las siguientes texturas"), (T "Final touches (a few minutes)" "Últimos retoques (unos minutos)"), (T "Final touches: backgrounds and grass" "Últimos retoques: fondos y hierba"))
+  $mon = Start-Job -ArgumentList $x4, $total, $status, $stop, $msgs, ([DateTime]::UtcNow) -ScriptBlock {
+    param($x4, $total, $status, $stop, $msgs, $start)
     $utf8 = New-Object Text.UTF8Encoding $false
+    $max = 0.06; $prev = -1
     while (-not (Test-Path $stop)) {
-      $n = @(Get-ChildItem $x4 -Filter *.png -File -ErrorAction SilentlyContinue).Count + @(Get-ChildItem (Join-Path $x4 "_ia") -Filter *.png -File -ErrorAction SilentlyContinue).Count
-      $f = [Math]::Min(1.0, $n / [double][Math]::Max(1, $total))
-      $p = (0.06 + 0.9 * $f).ToString("0.000", [Globalization.CultureInfo]::InvariantCulture)
-      try { [IO.File]::WriteAllLines("$status.tmp", [string[]]@("progress=$p", "text=${msg}: $([Math]::Min($n, $total)) / $total"), $utf8); Move-Item -Force "$status.tmp" $status } catch {}
+      $done = New-Object 'System.Collections.Generic.HashSet[string]'
+      foreach ($f in @(Get-ChildItem $x4 -Filter *.png -File -ErrorAction SilentlyContinue)) { if ($f.LastWriteTimeUtc -ge $start) { [void]$done.Add($f.Name) } }
+      $ai = @(Get-ChildItem (Join-Path $x4 "_ia") -Filter *.png -File -ErrorAction SilentlyContinue)
+      foreach ($f in $ai) { [void]$done.Add($f.Name) }
+      $n = [Math]::Min($done.Count, $total)
+      $p = 0.06 + 0.76 * $n / [double][Math]::Max(1, $total)
+      $text = "$($msgs[0]): $n / $total"
+      if ($n -ge $total) { $p = 0.84; $text = $msgs[2] }
+      elseif ($ai.Count -eq 0) {
+        $k = @(Get-ChildItem (Join-Path $x4 "_prep") -Filter *.png -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "alfa_*" }).Count
+        if ($k -gt 0 -and $n -eq $prev) { $text += " - $($msgs[1]): $k" }
+      }
+      $det = Get-Item "$($x4)_detail" -ErrorAction SilentlyContinue
+      if ($det -and $det.LastWriteTimeUtc -ge $start) { $p = 0.87; $text = $msgs[2] }
+      if (Test-Path (Join-Path $x4 "_fondos_*")) { $p = 0.92; $text = $msgs[3] }
+      $max = [Math]::Max($max, $p); $prev = $n
+      try { [IO.File]::WriteAllLines("$status.tmp", [string[]]@("progress=$($max.ToString('0.000', [Globalization.CultureInfo]::InvariantCulture))", "text=$text"), $utf8); Move-Item -Force "$status.tmp" $status } catch {}
       Start-Sleep -Seconds 3
     }
   }
@@ -170,7 +242,7 @@ function Step-Textures {
     Set-Content $stop ""; Wait-Job $mon -Timeout 10 | Out-Null; Remove-Job -Force $mon; Remove-Item -Force $stop -ErrorAction SilentlyContinue
   }
   $count = @(Get-ChildItem $pack -Filter *.png -File).Count
-  @("mode=$Mode", "count=$count", "date=$(Get-Date -Format 'yyyy-MM-dd HH:mm')") | Set-Content -Encoding ASCII (Join-Path $pack "pack_info.txt")
+  @("mode=$packMode", "count=$count", "date=$(Get-Date -Format 'yyyy-MM-dd HH:mm')") | Set-Content -Encoding ASCII (Join-Path $pack "pack_info.txt")
   Set-Status 1 (T "HD textures ready: $count files in textures_hd." "Texturas HD listas: $count ficheros en textures_hd.") "ok"
 }
 
@@ -199,12 +271,21 @@ function Step-Subtitles {
   Set-Status 1 (T "Subtitles installed: $n files." "Subtítulos instalados: $n ficheros.") "ok"
 }
 
+function Step-Voices {
+  if (-not $Source) { throw (T "Choose your copy of the Japanese version (ISO image or folder)." "Elige tu copia de la versión japonesa (imagen ISO o carpeta).") }
+  $game = Get-GameDir
+  $report = { param($f, $t) Set-Status $f $t }
+  $msg = & (Join-Path $PSScriptRoot "voices\extract_voices.ps1") -source $Source -gameDir $game -outputDir (Join-Path $root "voices_jp") -language $Language -onProgress $report
+  Set-Status 1 ($msg | Select-Object -Last 1) "ok"
+}
+
 try {
   switch ($Step) {
     "tools" { Step-Tools }
     "textures" { Step-Textures }
     "videos" { Step-Videos }
     "subtitles" { Step-Subtitles }
+    "voices" { Step-Voices }
   }
   Write-Host ""
   if ($Launcher) { Write-Host (T "Done." "Hecho.") }

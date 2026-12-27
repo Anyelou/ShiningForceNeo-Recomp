@@ -12,13 +12,28 @@ A fan-made **native Windows version** of *Shining Force Neo* (PlayStation 2, USA
 directly on your PC. On top of that come PC options: up to 3× resolution, 16:9 widescreen and **21:9 ultrawide**,
 60 fps, a full Spanish translation, and HD textures and videos that you make yourself from your own disc.
 
-> **New in v1.01: 21:9 ultrawide support.** A real wider view for ultrawide monitors, not a stretched picture: the
-> camera shows more of the world at the sides and the HUD sits at the screen edges. See [Ultrawide (21:9)](#ultrawide-219).
+> **New in v1.02: fixes from your reports.** Attack speed now works as it should (#3), skill icons and button labels
+> are in place (#2), and a rare freeze, the large map in 16:9/21:9, the seams in dialogue faces and backgrounds and the
+> bright dots in the forest's light shafts are fixed. Also new: optional **Japanese voices** from your own
+> Japanese copy, an **Updates** button, and automatic layouts for unlisted controllers.
+> [Release notes](../../releases/latest).
+>
+> **Already playing an older version?** See [Updating to v1.02](#updating-to-v102). If you made the HD textures, they
+> also need a [quick repair](#repair-your-hd-textures).
+>
+> **Since v1.01: 21:9 ultrawide support.** A real wider view for ultrawide monitors, not a stretched picture. See
+> [Ultrawide (21:9)](#ultrawide-219).
 
 > **No game files are included, here or in the download.** You need the ISO of **your own disc** of Shining Force Neo,
 > USA version (SLUS-21206). Unofficial project, not affiliated with or endorsed by SEGA.
 
 **[⬇ Download the latest version](../../releases/latest)**
+
+![Greensleeves at high internal resolution, in widescreen](docs/greensleeves.jpg)
+
+*The large map in 16:9, before and after v1.02:*
+
+![Large map in Greensleeves Square: cut into pieces in v1.01, whole in v1.02](docs/map_before_after.jpg)
 
 ---
 
@@ -27,9 +42,10 @@ directly on your PC. On top of that come PC options: up to 3× resolution, 16:9 
 - [Features](#features)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
+- [Updating to v1.02](#updating-to-v102)
 - [Settings guide](#settings-guide)
 - [Ultrawide (21:9)](#ultrawide-219)
-- [UPGRADE VERSION: HD textures, HD videos and subtitles](#upgrade-version-hd-textures-hd-videos-and-subtitles)
+- [UPGRADE VERSION: HD textures, HD videos, subtitles and Japanese voices](#upgrade-version-hd-textures-hd-videos-subtitles-and-japanese-voices)
 - [Controls](#controls)
 - [What has been tested](#what-has-been-tested)
 - [Known issues](#known-issues)
@@ -40,7 +56,7 @@ directly on your PC. On top of that come PC options: up to 3× resolution, 16:9 
 
 ## Features
 
-**Available now (v1.01)**
+**Available now (v1.02)**
 
 - Native PC version of the whole game, using your own ISO (checked: USA, SLUS-21206, unmodified).
 - Internal resolution from native (512×416) up to ×3 (1536×1248).
@@ -56,8 +72,12 @@ directly on your PC. On top of that come PC options: up to 3× resolution, 16:9 
   (on a controller: **Start + Select**). Changes apply at once.
 - Keyboard and controller (Xbox/XInput and the controllers Windows recognizes), with full **button remapping**.
 - **Complete Spanish fan translation** (dialogue, maps, menus, items and descriptions), applied as a patch to your
-  ISO. Voices stay in English. Saves work in both languages.
+  ISO. Saves work in both languages.
+- **Updates from the settings window** (new in v1.02): checks GitHub when you ask, then downloads, verifies and installs
+  the new version without touching your saves or settings.
 - **UPGRADE VERSION**: HD textures, 1080p videos and subtitles (English and Spanish), made on your PC from your disc.
+- **Japanese voices** (new in v1.02: dialogue, videos and battle shouts) with English or Spanish text, if you own the
+  Japanese disc.
 
 ## Requirements
 
@@ -77,6 +97,37 @@ directly on your PC. On top of that come PC options: up to 3× resolution, 16:9 
    version.
 4. Choose the **Language** and press **PLAY**. The first time, the game files are copied from the ISO (1–2 minutes).
    The ISO is not modified; afterwards you can move or delete it.
+
+## Updating to v1.02
+
+From v1.0 or v1.01 this update is done **by hand**. From v1.02 on, the **Updates** row of the settings window can do it
+for you.
+
+1. **Close the game** and make a copy of its `saves\` folder somewhere else, just in case.
+2. Download **`ShiningForceNeo-PC-v1.02.zip`** from [Releases](../../releases/latest) (not the *Source code* files).
+3. Open the zip, select **everything inside it** and copy it into **your current game folder**, the one that already has
+   `ShiningForceNeo.exe`.
+4. When Windows asks, choose **Replace the files in the destination**.
+5. Run `ShiningForceNeo.exe`. If the settings window has an **Updates** row, you are on the new version.
+6. Press **PLAY**. The first time, a *Loading* screen can stay for up to about a minute while the graphics card gets
+   ready. That is normal: do not close it.
+
+- **Do not delete the old folder**: your saves, settings, game files and HD packs are in it, and they stay as they are.
+- *Extract All* in Windows makes a **new** folder. If you use it, move the files from that folder into your game folder.
+- If you play in **Spanish**, the text is prepared again the first time. Keep your ISO at hand: it may be asked for.
+
+### Repair your HD textures
+
+Only if you made the **HD textures** with v1.0 or v1.01. Updating the program does not change textures that are already
+made, so the seams in dialogue faces and backgrounds stay until you repair them:
+
+1. Open the settings window and press **UPGRADE VERSION**.
+2. In step 2, *HD textures*, press **REPAIR FACES & BACKGROUNDS** and wait until it finishes.
+3. Go back and check that **Textures** is set to *Enhanced*.
+
+It redoes only the faces and, if you had made the *Full* pack, the backgrounds. You do not need to make all the textures
+again (it took about 3 minutes on the developer's PC; it depends on your graphics card). The button only appears if you
+already have HD textures; if it is greyed out, the screen tells you what is missing.
 
 ## Settings guide
 
@@ -99,11 +150,13 @@ You can change everything afterwards.
 | Option | Values | What it does |
 |---|---|---|
 | Game disc (ISO) | — | Your ISO. Only needed the first time (and to switch language for the first time). |
-| Language | English / Español | English = original game. Español = full fan translation (voices stay in English). |
+| Language | English / Español | English = original game. Español = full fan translation. |
+| Voices | English / Japanese | Language of the voices. Japanese needs step 5 of UPGRADE VERSION, with your own Japanese copy. |
 | Skip videos | No / Yes | Skips the story videos. |
 | HD videos | No / Yes | Plays the 1080p videos made with UPGRADE VERSION instead of the originals. |
 | Subtitles | No / Yes | Subtitles for the voiced videos, in the language you play in. |
 | Show at startup | Yes / No | Shows the settings window every time. If you turn it off, use F1 while playing. |
+| Updates | (button) | Checks GitHub for a new version and offers to install it. Only connects when you click it. The previous program files are kept in `update\previous\`. |
 
 ### DISPLAY
 
@@ -160,7 +213,7 @@ use fullscreen (**F11**) or a maximized window. It applies at once, no restart n
 - It was tested at 2560×1080 with the game's own capture tools, not yet on many real ultrawide monitors.
   If something looks wrong, please [open an issue](../../issues) with a screenshot.
 
-## UPGRADE VERSION: HD textures, HD videos and subtitles
+## UPGRADE VERSION: HD textures, HD videos, subtitles and Japanese voices
 
 The **UPGRADE VERSION** button in the settings window makes high-definition versions **on your PC, from your own
 disc** (nothing from the game is downloaded). Everything happens on that screen: each step shows a progress bar, time
@@ -169,14 +222,15 @@ left and what it is doing. If it stops or you cancel it, running it again resume
 | Step | What it does | Time and space |
 |---|---|---|
 | 1. Upscaling tools | Downloads the Real-ESRGAN AI upscaler (BSD-3), two Upscayl models (remacri and ultramix, CC BY-NC-SA 4.0: personal, non-commercial use) and FFmpeg | About 300 MB |
-| 2. HD textures | *Quick*: menus, lettering and portraits. *Full*: all 8,494 textures, each kind with the model that suits it (portraits, scenery, effects…) | Quick: minutes. Full: 15 min to several hours, about 2 GB |
+| 2. HD textures | *Quick*: menus, lettering and portraits. *Full*: all 8,494 textures, each kind with the model that suits it (portraits, scenery, effects…). *Repair faces & backgrounds*: redoes only those, for textures made with v1.01 or earlier | Quick: minutes. Full: 15 min to several hours, about 2 GB |
 | 3. HD videos | The 26 videos at 1080p | One hour or more, about 1.5 GB |
 | 4. Subtitles | Subtitles for the voiced videos, in English and Spanish | Seconds |
+| 5. Japanese voices | Choose your own copy of the **Japanese version** (ISO image or folder): its voices are extracted (dialogue, videos and battle shouts). Lines never recorded in Japanese show only their text | Under a minute, about 420 MB |
 
-When a step finishes, its option is turned on (*Textures: Enhanced*, *HD videos*, *Subtitles*). Details and manual
+When a step finishes, its option is turned on (*Textures: Enhanced*, *HD videos*, *Subtitles*, *Voices*). Details and manual
 use: [`tools/README.md`](tools/README.md).
 
-> What UPGRADE VERSION makes (`textures_hd\`, `videos_hd\`, `tools\work\`) comes from your disc: **do not share it**.
+> What UPGRADE VERSION makes (`textures_hd\`, `videos_hd\`, `voices_jp\`, `tools\work\`) comes from your discs: **do not share it**.
 
 ## Controls
 
@@ -198,32 +252,36 @@ use: [`tools/README.md`](tools/README.md).
 
 ## What has been tested
 
-- **Full game flow** from the ISO check to playing, in English and Spanish, on the developer's PC and on a second PC
-  using only the release zip.
+- **Full game flow** from the ISO check to playing, in English and Spanish, on the developer's PC (and, with an earlier
+  version, on a second PC using only the release zip).
 - Settings window, F1 menu, controller setup, saving and overwriting save files.
 - All resolutions and filters (×4 was removed from v1.0: it did not look right); ×3 + 60 fps + Enhanced textures is the developer's everyday setup.
 - 16:9 HUD on exploration and battles that were played; busy battles with many enemies hold 30 fps.
 - 21:9 ultrawide at 2560×1080: town, Greensleeves, forest, fort, a busy battle, the ring, status and journal menus,
   title screen and videos (screen captures, edges checked for missing objects).
-- Sound and music (no known problems), voices and videos, HD videos with subtitles.
-- UPGRADE VERSION: tools and subtitles steps fully; textures step on a fresh install.
+- Sound and music, voices and videos, HD videos with subtitles.
+- UPGRADE VERSION: tools and subtitles steps fully; textures step on a fresh install (v1.0).
+- New in v1.02: attack speed against the original game's own calculation, the skill column with three staffs of five or
+  more spells, the large map in Greensleeves in 4:3, 16:9 and 21:9, the light shafts in one forest scene (screen
+  captures), and the repaired faces and backgrounds while playing.
 
 **Not tested yet**: many different PCs and graphics cards (especially integrated graphics), every dialogue, menu
-and battle in 16:9 and 21:9, real ultrawide monitors, the full UPGRADE VERSION textures and videos steps on other PCs, Bluetooth controllers.
+and battle in 16:9 and 21:9, real ultrawide monitors, the full UPGRADE VERSION textures and videos steps on other PCs, Bluetooth controllers,
+updating from the settings window outside a simulated update, the large map in other areas, the Japanese voices in every
+scene, and the renewed HD portraits and backgrounds in every dialogue.
 
 ## Known issues
 
-- **Bluetooth controllers** do not work yet; use a cable or a USB receiver.
-- A controller that Windows does not recognize by name shows no buttons.
+- **Bluetooth and unlisted controllers**: they now get a standard button layout automatically (new in v1.02), but this
+  has only been checked with simulated controllers. If a button is wrong, change it in *Controller setup* and please report it.
 - In a couple of dialogues (the soldier Mosby, and GAIA in the forest) a portrait shows a dark band and a misplaced
   part of the face. It only happens in those scenes and goes away when the portrait changes.
-- Slight seams around the eyes and mouth of dialogue portraits, most visible on large or 4K screens. They are less
-  visible with *Character outline: Original* and *Image filter: Sharp*.
+- HD textures made with v1.01 or earlier show slight seams in dialogue portraits and backgrounds until you
+  [repair them](#repair-your-hd-textures) with v1.02. The repaired textures have not been checked in every dialogue yet;
+  please report any seam you still see.
 - A black oval in one battle at the fort.
 - 21:9: dialogue scenes with portraits have not been checked one by one yet; please report any that look off.
-- Sound **reverb** (echo) is not emulated yet: some places sound drier than on PS2.
-- Spanish: a few labels stored as images stay in English (*Back*, *OK*, *Turn Page*, *Exit*); one word overlaps a
-  grade letter on the status screen.
+- Spanish: labels stored as images are now translated too, but the HD textures step does not make sharp versions of them yet.
 - Building from source (*plan B*) gives a slightly slower game in some newer areas than the release zip.
 
 ## Roadmap
@@ -232,19 +290,14 @@ and battle in 16:9 and 21:9, real ultrawide monitors, the full UPGRADE VERSION t
 
 - Fixes for the known issues above.
 - **×4 resolution** (2048×1664): taken out of v1.0 because it does not look right yet; it will come back once fixed.
-- Bluetooth and more controllers.
-- Sound reverb.
-- Spanish: the remaining labels drawn as images, and a full proofreading pass.
+- More controllers.
+- Spanish: sharp HD versions of the labels drawn as images, and a full proofreading pass.
 - Better performance on integrated graphics.
 - **More visual and graphics improvements**: on top of ×4, things like better shadows and lighting, cleaner edges,
   sharper effects and more polish on the HD textures, always as options you can turn off.
 
 **Being studied** (no promises: each one needs research first)
 
-- **Japanese voices with English or Spanish subtitles.** Shining Force Neo was also released in Japan. The idea is
-  that players who own the **Japanese disc** can use its voices in this version, with subtitles in English or Spanish
-  (the video subtitles are already made in both languages). Nothing would be downloaded: the voices would come from
-  your own Japanese ISO.
 - **New game modes**, as options when starting a new game:
   - *Random items*: shuffled item drops and treasure (randomizer).
   - *Easy farm*: more experience and money, for a relaxed playthrough.
@@ -257,7 +310,6 @@ and battle in 16:9 and 21:9, real ultrawide monitors, the full UPGRADE VERSION t
 
 - Linux support.
 - Mods and community patches as separate files.
-- Automatic updates.
 
 ## Reporting problems
 

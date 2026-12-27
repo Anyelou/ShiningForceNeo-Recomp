@@ -5,77 +5,56 @@
   [string]$detailModel = "upscayl:ultramix-balanced-4x",
   [string]$fileList = "",          # p. ej. "0323.bin,0324.bin" (vacio = todos)
   [int]$margin = 16,
-  [string]$preview = ""              # carpeta: guarda cada fondo montado antes y despues (prueba)
+  [string]$report = "",            # CSV con el salto de las uniones de cada fondo (prueba)
+  [string]$preview = ""            # carpeta: guarda cada fondo montado, antes y despues (prueba)
 )
-# Fondos de las conversaciones (eBG*/sBG*, codigo propio, 21-11). Cada fondo son 20 baldosas de 64x64 que el juego
-# coloca juntas (7 de ancho; las de abajo pueden ser dos medias baldosas). Reescaladas una a una, con su propio borde
-# como margen, no casaban: se veian las costuras. Aqui a cada baldosa se le buscan sus vecinas (el borde que sigue sin
-# salto) y se reescala con ellas alrededor; despues se recorta su parte. Todas las de un fondo van con el mismo modelo
-# (el de detalle si la mayoria de sus baldosas lo usaban: mezclar modelos se ve a trozos).
+# Fondos de las conversaciones (eBG*/sBG*, codigo propio). Cada fondo es un dibujo de 512x160 partido en 20 texturas de
+# 64x64 (dos filas de 8 y una de medias baldosas, dos por textura). 21-11: se reescalaba cada baldosa con el borde de sus
+# vecinas alrededor; las lineas aun no casaban, y las medias baldosas no tenian vecinas. 27-12: como los retratos, se
+# monta el fondo entero, se reescala de una vez y se vuelve a cortar. Todo el fondo va con un solo modelo (el de detalle
+# si la mayoria de sus baldosas lo usaban).
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
 if (-not ("Mosaico" -as [type])) { Add-Type -TypeDefinition (Get-Content (Join-Path $PSScriptRoot "mosaic_cs.txt") -Raw) -ReferencedAssemblies System.Drawing }
-$indice = Import-Csv (Join-Path $originals "indice.csv") -Delimiter ';'
-$fondos = $indice | Where-Object { $_.nombre -match '^[es]BG\d' }
+function Read-Tiles($dir, $pngs) { return , ([Mosaico]::LeerVarias([string[]]@($pngs | ForEach-Object { Join-Path $dir $_ }))) }
+$fondos = Import-Csv (Join-Path $originals "indice.csv") -Delimiter ';' | Where-Object { $_.nombre -match '^[es]BG\d' }
 if ($fileList) { $l = $fileList.Split(','); $fondos = $fondos | Where-Object { $l -contains $_.archivo } }
 $conDetalle = @{}; $fd = Join-Path $work "_with_detail_model.txt"; if (Test-Path $fd) { Get-Content $fd | ForEach-Object { $conDetalle[$_] = $true } }
-$groups = @($fondos | Group-Object { $_.archivo + ' ' + ($_.nombre -replace '\d\d$', '') })
 $prep = @{ $model = (Join-Path $work "_fondos_$($model -replace '\W','_')"); $detailModel = (Join-Path $work "_fondos_$($detailModel -replace '\W','_')") }
 foreach ($d in $prep.Values) { Remove-Item -Recurse -Force $d, "$d`_x4" -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $d | Out-Null }
-$hechas = @{}; $vecinas = 0; $lados = 0
-foreach ($g in $groups) {
-  $porNombre = [ordered]@{}; foreach ($x in ($g.Group | Sort-Object nombre)) { if (-not $porNombre.Contains($x.nombre)) { $porNombre[$x.nombre] = $x.png } }
-  $pngs = @($porNombre.Values); $n = $pngs.Count
-  $bal = @(); foreach ($p in $pngs) { $w = 0; $h = 0; $bal += , ([Mosaico]::Leer((Join-Path $originals $p), [ref]$w, [ref]$h)) }
-  if ($n -lt 2 -or ($bal | Where-Object { $_.Length -ne 4096 })) { continue }
-  # Vecina de la derecha y de abajo: la que mejor casa, si casa claramente mejor que la segunda y es mutuo.
-  $R = New-Object 'double[,]' $n, $n; $D = New-Object 'double[,]' $n, $n
-  for ($a = 0; $a -lt $n; $a++) { for ($b = 0; $b -lt $n; $b++) { if ($a -ne $b) { $R[$a, $b] = [Mosaico]::Borde($bal[$a], $bal[$b], 64, $true); $D[$a, $b] = [Mosaico]::Borde($bal[$a], $bal[$b], 64, $false) } } }
-  function Mejor($M, $a, $fila) {
-    $m1 = 1e9; $m2 = 1e9; $k = -1
-    for ($b = 0; $b -lt $n; $b++) { if ($b -eq $a) { continue }; $s = if ($fila) { $M[$a, $b] } else { $M[$b, $a] }; if ($s -lt $m1) { $m2 = $m1; $m1 = $s; $k = $b } elseif ($s -lt $m2) { $m2 = $s } }
-    if ($m1 -lt 1.6 -and $m1 -lt 0.75 * $m2) { return $k } else { return -1 }
-  }
-  $der = @(-1) * $n; $aba = @(-1) * $n; $izq = @(-1) * $n; $arr = @(-1) * $n
-  for ($a = 0; $a -lt $n; $a++) {
-    $b = Mejor $R $a $true; if ($b -ge 0 -and (Mejor $R $b $false) -eq $a) { $der[$a] = $b; $izq[$b] = $a }
-    $b = Mejor $D $a $true; if ($b -ge 0 -and (Mejor $D $b $false) -eq $a) { $aba[$a] = $b; $arr[$b] = $a }
-  }
+$lista = @(); $vistos = @{}; $fuera = @()
+foreach ($g in ($fondos | Group-Object { $_.archivo + ' ' + ($_.nombre -replace '\d\d$', '') })) {
+  $pngs = @($g.Group | Sort-Object nombre -Unique | ForEach-Object png); $clave = $pngs -join ' '
+  if ($vistos.ContainsKey($clave)) { continue }; $vistos[$clave] = $true
+  if ($pngs.Count -ne 20 -or @($pngs | Sort-Object -Unique).Count -lt 2) { $fuera += $g.Name; continue }
+  $o = Read-Tiles $originals $pngs
+  if (@($o | Where-Object { $_.Length -ne 4096 }).Count) { $fuera += $g.Name; continue }
   $nDet = @($pngs | Where-Object { $conDetalle.ContainsKey($_) }).Count
-  $mod = if ($nDet * 2 -gt $n) { $detailModel } else { $model }
-  for ($a = 0; $a -lt $n; $a++) {
-    if ($hechas.ContainsKey($pngs[$a])) { continue }; $hechas[$pngs[$a]] = $mod
-    function B($k) { if ($k -ge 0) { return , $bal[$k] } else { return $null } }
-    $ul = if ($arr[$a] -ge 0) { $izq[$arr[$a]] } elseif ($izq[$a] -ge 0) { $arr[$izq[$a]] } else { -1 }
-    $ur = if ($arr[$a] -ge 0) { $der[$arr[$a]] } elseif ($der[$a] -ge 0) { $arr[$der[$a]] } else { -1 }
-    $dl = if ($aba[$a] -ge 0) { $izq[$aba[$a]] } elseif ($izq[$a] -ge 0) { $aba[$izq[$a]] } else { -1 }
-    $dr = if ($aba[$a] -ge 0) { $der[$aba[$a]] } elseif ($der[$a] -ge 0) { $aba[$der[$a]] } else { -1 }
-    $v = [int[][]]@((B $ul), (B $arr[$a]), (B $ur), (B $izq[$a]), (B $der[$a]), (B $dl), (B $aba[$a]), (B $dr))
-    foreach ($k in $arr[$a], $aba[$a], $izq[$a], $der[$a]) { $lados++; if ($k -ge 0) { $vecinas++ } }
-    $W = 64 + 2 * $margin
-    [Mosaico]::Guardar((Join-Path $prep[$mod] $pngs[$a]), [Mosaico]::ConMargen($bal[$a], $v, 64, $margin), $W, $W)
-  }
+  $mod = if ($nDet * 2 -gt 20) { $detailModel } else { $model }
+  $f = ($g.Name -replace '\W', '_') + ".png"
+  [Mosaico]::Guardar((Join-Path $prep[$mod] $f), [Mosaico]::Fondo($o, 1, $margin), 512 + 2 * $margin, 160 + 2 * $margin)
+  $lista += [pscustomobject]@{ nombre = $g.Name; fichero = $f; pngs = $pngs; modelo = $mod; original = [Mosaico]::SaltoFondo([Mosaico]::Fondo($o, 1, 0), 1) }
 }
-"fondos: $($hechas.Count) baldosas en $($groups.Count) fondos; lados con vecina: $vecinas de $lados"
+if ($preview) { New-Item -ItemType Directory -Force $preview | Out-Null }
+$puestas = @{}; $medidas = @()
 foreach ($mod in $prep.Keys) {
-  $d = $prep[$mod]; $lista = @(Get-ChildItem $d -Filter *.png | ForEach-Object Name); if (-not $lista.Count) { continue }
-  & (Join-Path $PSScriptRoot "upscale.ps1") -inputDir $d -outputDir "$d`_x4" -model $mod -margin 0
-  $W4 = (64 + 2 * $margin) * 4
-  foreach ($p in $lista) {
-    $w = 0; $h = 0; $q = [Mosaico]::Leer((Join-Path "$d`_x4" $p), [ref]$w, [ref]$h)
-    [Mosaico]::Guardar((Join-Path $work $p), [Mosaico]::Centro($q, $W4, $margin * 4, 256), 256, 256)
+  $d = $prep[$mod]; $de = @($lista | Where-Object { $_.modelo -eq $mod })
+  if ($de.Count) {
+    & (Join-Path $PSScriptRoot "upscale.ps1") -inputDir $d -outputDir "$d`_x4" -model $mod -margin 0
+    foreach ($x in $de) {
+      $w = 0; $h = 0; $img = [Mosaico]::Leer((Join-Path "$d`_x4" $x.fichero), [ref]$w, [ref]$h)
+      $antes = 0; if ($report -or $preview) { $m0 = [Mosaico]::Fondo((Read-Tiles $work $x.pngs), 4, 0); $antes = [Mosaico]::SaltoFondo($m0, 4); if ($preview) { [Mosaico]::Guardar((Join-Path $preview ("antes_" + $x.fichero)), $m0, 2048, 640) } }
+      $b = [Mosaico]::CortarFondo($img, 4, $margin * 4)
+      # Una baldosa puede estar en varios fondos (o repetida en uno): vale la primera.
+      $fs = @(); $ps = @()
+      for ($k = 0; $k -lt 20; $k++) { if ($puestas.ContainsKey($x.pngs[$k])) { continue }; $puestas[$x.pngs[$k]] = $true; $fs += (Join-Path $work $x.pngs[$k]); $ps += , $b[$k] }
+      if ($fs.Count) { [Mosaico]::GuardarVarias([string[]]$fs, [int[][]]$ps, 256, 256) }
+      if ($report -or $preview) { $m1 = [Mosaico]::Fondo((Read-Tiles $work $x.pngs), 4, 0); if ($preview) { [Mosaico]::Guardar((Join-Path $preview ("ahora_" + $x.fichero)), $m1, 2048, 640) }
+        $medidas += [pscustomobject]@{ nombre = $x.nombre; modelo = $mod; original = [math]::Round($x.original, 2); antes = [math]::Round($antes, 2); ahora = [math]::Round([Mosaico]::SaltoFondo($m1, 4), 2) } }
+    }
+    "  $mod : $($de.Count) fondos"
   }
-  "  $mod : $($lista.Count)"
-  Remove-Item -Recurse -Force $d, "$d`_x4"
+  Remove-Item -Recurse -Force $d, "$d`_x4" -ErrorAction SilentlyContinue
 }
-if ($preview) {
-  # Cada fondo montado como lo encontraron las vecinas (fila de la primera baldosa hacia la derecha y abajo).
-  New-Item -ItemType Directory -Force $preview | Out-Null
-  foreach ($g in $groups | Select-Object -First 6) {
-    $pngs = @($g.Group | Sort-Object nombre | ForEach-Object png | Select-Object -Unique)
-    $bmp = New-Object System.Drawing.Bitmap (5 * 260), ([math]::Ceiling($pngs.Count / 5) * 260); $gr = [System.Drawing.Graphics]::FromImage($bmp)
-    $k = 0; foreach ($p in $pngs) { $im = [System.Drawing.Image]::FromFile((Join-Path $work $p)); $gr.DrawImage($im, ($k % 5) * 260, [int][math]::Floor($k / 5) * 260, 256, 256); $im.Dispose(); $k++ }
-    $bmp.Save((Join-Path $preview (($g.Name -replace '\W', '_') + ".png"))); $gr.Dispose(); $bmp.Dispose()
-  }
-}
-
+if ($report) { $medidas | Export-Csv $report -NoTypeInformation -Delimiter ';' }
+"fondos: $($lista.Count) enteros, $($puestas.Count) baldosas; sin tocar: $($fuera.Count) $($fuera -join ', ')"

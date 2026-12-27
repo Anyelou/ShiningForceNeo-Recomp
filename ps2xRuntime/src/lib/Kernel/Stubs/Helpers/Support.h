@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cctype>
 
+#include "sfn_voices.h" // SFN (19-12): doblaje japones
+
 void sfnGsWaitIdle(); // SFN (ps2_runtime.cpp): espera a que el hilo del GS vacie su cola
 
 namespace
@@ -446,6 +448,11 @@ namespace
 
             const uint64_t relativeLbn = static_cast<uint64_t>(lbn - entry.baseLbn);
             const uint64_t offset = relativeLbn * kCdSectorSize;
+            if (dst && byteCount && sfnVocesLeer(entry.hostPath, relativeLbn, dst, byteCount)) // SFN (19-12): doblaje japones
+            {
+                g_lastCdError = 0;
+                return true;
+            }
             return readHostRange(entry.hostPath, offset, dst, byteCount);
         }
 

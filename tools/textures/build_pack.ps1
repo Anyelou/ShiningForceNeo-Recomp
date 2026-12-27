@@ -50,6 +50,8 @@ if (-not $packOnly) {
   # Texto del menu del titulo: niveles ampliados una vez y pintados con cada paleta (title.ps1); el espanol se anade al paquete.
   if ($groups -contains "layers" -and -not $onlyList) { & (Join-Path $PSScriptRoot "title.ps1") -work $work -packEs $pack }
   if ($groups -contains "portraits" -and $retratos.Count) { & $reesc -inputDir $originals -outputDir $work -model $portraitModel -only $retratos }
+  # 27-12: las caras hechas de piezas se reescalan enteras y se vuelven a cortar (sin rayas en las uniones).
+  if ($groups -contains "portraits" -and -not $onlyList) { & (Join-Path $PSScriptRoot "portraits.ps1") -originals $originals -work $work -model $portraitModel }
   if ($groups -contains "rest" -and $resto.Count) { & $reesc -inputDir $originals -outputDir $work -model $model -only $resto }
   if ($groups -contains "detail" -and $resto.Count) {
     # Cuanto grano fino conserva cada textura del resto; las que bajan del umbral se rehacen con $detailModel.
@@ -68,6 +70,7 @@ if (-not $packOnly) {
   }
   # 21-11: fondos de las conversaciones reescalados con sus baldosas vecinas (sin costuras, un solo modelo por fondo),
   # cesped dibujado y alfa recortado a lo que era transparente en el original (rayas en los iconos del menu).
+  if ($groups -contains "backgrounds" -and -not $onlyList) { & (Join-Path $PSScriptRoot "backgrounds.ps1") -originals $originals -work $work -model $model -detailModel $detailModel }
   if ($groups -contains "rest" -and -not $onlyList) {
     & (Join-Path $PSScriptRoot "backgrounds.ps1") -originals $originals -work $work -model $model -detailModel $detailModel
     & (Join-Path $PSScriptRoot "grass.ps1") -originals $originals -work $work

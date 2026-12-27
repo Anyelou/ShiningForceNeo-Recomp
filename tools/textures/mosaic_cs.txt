@@ -12,6 +12,13 @@ public static class Mosaico {
       var bd = b.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
       Marshal.Copy(p, 0, bd.Scan0, p.Length); b.UnlockBits(bd); b.Save(f, ImageFormat.Png); }
   }
+  // Varias a la vez, en paralelo (27-12: guardar miles de piezas una a una era lo mas lento).
+  public static void GuardarVarias(string[] f, int[][] p, int w, int h) {
+    System.Threading.Tasks.Parallel.For(0, f.Length, i => Guardar(f[i], p[i], w, h));
+  }
+  public static int[][] LeerVarias(string[] f) {
+    var r = new int[f.Length][]; System.Threading.Tasks.Parallel.For(0, f.Length, i => { int w, h; r[i] = Leer(f[i], out w, out h); }); return r;
+  }
   static int Dif(int a, int b) { return Math.Abs(((a >> 16) & 255) - ((b >> 16) & 255)) + Math.Abs(((a >> 8) & 255) - ((b >> 8) & 255)) + Math.Abs((a & 255) - (b & 255)); }
   // Diferencia media entre el borde derecho de a y el izquierdo de b (horiz) o el de abajo de a y el de arriba de b.
   // Se compara con la que hay entre dos columnas vecinas dentro de la baldosa (sin costura: cociente ~1).
@@ -62,5 +69,35 @@ public static class Mosaico {
   public static int[] Cortar(int[] p, int W, int t, int k, int cols) {
     var q = new int[t * t]; int bx = (k % cols) * t, by = (k / cols) * t;
     for (int y = 0; y < t; y++) Array.Copy(p, (by + y) * W + bx, q, y * t, t); return q;
+  }
+  // Fondo de conversacion entero (27-12): 512x160 en 20 texturas de 64x64. Las 0-15 son dos filas de 8 y las 16-19 llevan
+  // cada una dos mitades de 64x32 (arriba y abajo) de la ultima fila. Reparto medido con los 229 fondos.
+  static readonly int[] F1 = { 0, 1, 3, 5, 7, 9, 11, 14 }, F2 = { 2, 4, 6, 8, 10, 12, 13, 15 };
+  static int[] Pieza(int k, out int v, out int bx, out int by, out int alto) {
+    int c = k % 8, f = k / 8; bx = c * 64; by = f * 64; v = f == 2 ? 32 * (c % 2) : 0; alto = f == 2 ? 32 : 64;
+    return new[] { f == 0 ? F1[c] : f == 1 ? F2[c] : 16 + c / 2 }; }
+  // Montado con un margen m alrededor que repite el borde (m = 0: sin margen). k = escala.
+  public static int[] Fondo(int[][] b, int k, int m) {
+    int W = 512 * k, H = 160 * k; var q = new int[W * H]; int v, bx, by, alto;
+    for (int i = 0; i < 24; i++) { int t = Pieza(i, out v, out bx, out by, out alto)[0];
+      for (int y = 0; y < alto * k; y++) Array.Copy(b[t], (v * k + y) * 64 * k, q, (by * k + y) * W + bx * k, 64 * k); }
+    if (m == 0) return q;
+    int W2 = W + 2 * m, H2 = H + 2 * m; var r = new int[W2 * H2];
+    for (int y = 0; y < H2; y++) for (int x = 0; x < W2; x++) r[y * W2 + x] = q[Math.Max(0, Math.Min(H - 1, y - m)) * W + Math.Max(0, Math.Min(W - 1, x - m))];
+    return r;
+  }
+  // El camino contrario: del fondo entero (con margen m) a sus 20 texturas.
+  public static int[][] CortarFondo(int[] p, int k, int m) {
+    int W2 = 512 * k + 2 * m; var b = new int[20][]; for (int i = 0; i < 20; i++) b[i] = new int[64 * k * 64 * k]; int v, bx, by, alto;
+    for (int i = 0; i < 24; i++) { int t = Pieza(i, out v, out bx, out by, out alto)[0];
+      for (int y = 0; y < alto * k; y++) Array.Copy(p, (by * k + y + m) * W2 + bx * k + m, b[t], (v * k + y) * 64 * k, 64 * k); }
+    return b;
+  }
+  // Salto de color en las uniones comparado con el que hay a cada lado (1 = no se notan).
+  public static double SaltoFondo(int[] c, int k) {
+    int W = 512 * k, H = 160 * k; double s = 0, d = 0;
+    for (int f = 1; f < 3; f++) for (int x = 0; x < W; x++) { int i = f * 64 * k * W + x; s += Dif(c[i], c[i - W]); d += (Dif(c[i - W], c[i - 2 * W]) + Dif(c[i], c[i + W])) / 2.0; }
+    for (int g = 1; g < 8; g++) for (int y = 0; y < H; y++) { int i = y * W + g * 64 * k; s += Dif(c[i], c[i - 1]); d += (Dif(c[i - 1], c[i - 2]) + Dif(c[i], c[i + 1])) / 2.0; }
+    return d < 200 ? 0 : s / d;
   }
 }

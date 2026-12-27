@@ -413,45 +413,24 @@ static void sfnWriteBmp(const char *name, const uint8_t *rgba, uint32_t w, uint3
     }
     std::fclose(f);
 }
-// SFN: censo de microprogramas de VU1: vuelca cada imagen distinta de la memoria de microcodigo (16 KB)
-// y cuenta las ejecuciones por punto de entrada. Sirve para decidir si se recompilan a C++.
+// SFN: guarda en vu1code_*.bin cada imagen del microcodigo del VU1 (16 KB) sin traduccion exacta, para traducirla despues. La
+// llama ps2_vu1_rec.cpp al cambiar el microcodigo. Hasta el 19-12 habia un censo en cada MSCAL (resumen de los 16 KB en cada
+// cambio, mapa y reloj): 1-2 ms por fotograma del hilo del VU1 solo para diagnostico.
 #include <map>
 #include <cstdio>
-static void sfnVu1Census(const uint8_t *code, uint64_t generation, uint32_t startPC)
+void sfnVu1GuardarImagen(const uint8_t *code)
 {
-    static uint64_t lastGen = ~0ull;
-    static uint32_t lastHash = 0;
     static std::map<uint32_t, int> dumped;
-    static std::map<std::pair<uint32_t, uint32_t>, uint64_t> counts;
-    static auto last = std::chrono::steady_clock::now();
-    if (!code)
+    if (sfnModoRelease() || dumped.size() >= 400u) // 17-11: no en la version publicada
         return;
-    if (generation != lastGen)
-    {
-        lastGen = generation;
-        uint32_t h = 2166136261u;
-        for (uint32_t i = 0; i < 0x4000u; ++i) { h ^= code[i]; h *= 16777619u; }
-        lastHash = h;
-        if (!dumped.count(h) && dumped.size() < 400u && !sfnModoRelease()) // 17-11: no en la version publicada. 23-11: tope 40 -> 400 (la imagen del cristal no se guardo)
-        {
-            dumped[h] = 1;
-            char name[64];
-            std::snprintf(name, sizeof(name), "vu1code_%08x.bin", h);
-            if (FILE *f = std::fopen(name, "wb")) { std::fwrite(code, 1, 0x4000u, f); std::fclose(f); }
-            std::cerr << "[sfn:vu1] nueva imagen de microcodigo " << name << " (gen " << generation << ")" << std::endl;
-        }
-    }
-    ++counts[{lastHash, startPC}];
-    const auto now = std::chrono::steady_clock::now();
-    if (now - last >= std::chrono::seconds(10))
-    {
-        last = now;
-        std::cerr << "[sfn:vu1] programas:";
-        for (const auto &kv : counts)
-            std::cerr << " " << std::hex << kv.first.first << ":" << kv.first.second << std::dec << "x" << kv.second;
-        std::cerr << std::endl;
-        counts.clear();
-    }
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0; i < 0x4000u; ++i) { h ^= code[i]; h *= 16777619u; }
+    if (!dumped.emplace(h, 1).second)
+        return;
+    char name[64];
+    std::snprintf(name, sizeof(name), "vu1code_%08x.bin", h);
+    if (FILE *f = std::fopen(name, "wb")) { std::fwrite(code, 1, 0x4000u, f); std::fclose(f); }
+    std::cerr << "[sfn:vu1] imagen de microcodigo sin traduccion exacta " << name << std::endl;
 }
 #include <sstream>
 
@@ -924,7 +903,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                                                    &sourceFbp,
                                                    &usedPreferredDisplaySource))
     {
-        Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, MAGENTA);
+        Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLACK); // SFN 27-12: era MAGENTA
         UpdateTexture(tex, blank.data);
         UnloadImage(blank);
         outWidth = FB_WIDTH;
@@ -1348,7 +1327,6 @@ bool PS2Runtime::syncCoreSubsystems()
                                  {
                                      R5900Context *cpuContext = sfnVu1Contexto();
                                      sfnVu1Antes(cpuContext);
-                                     sfnVu1Census(m_memory.getVU1Code(), m_memory.getVU1CodeGeneration(), startPC);
                                      const bool sfnMide = (g_sfnNVu1 & 7u) == 0u; const auto sfnV0 = sfnMide ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                                      m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
@@ -1410,7 +1388,11 @@ bool PS2Runtime::initialize(const char *title)
                 std::_Exit(0);
             }
             if (sfnOpciones().dibujo == 0)
+            {
                 sfnGsGpuCrearContexto(); // SFN: contexto de OpenGL 4.3 para el GS en GPU
+                if (sfnGsGpuPedido())
+                    sfnPantallaCargando(&sfnGsGpuPreparar); // SFN 27-12: antes se hacia ya con el juego en marcha
+            }
         }
         InitAudioDevice();
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
@@ -2032,6 +2014,10 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
     }
 }
 
+// SFN (22-12): ultima parada a mitad de funcion (cuantas y en que pc). Si el bucle empieza en la primera instruccion de la
+// funcion, al parar queda pc == entrada, igual que una funcion nativa que no toca el pc, y dispatchGuestBranch la daba por
+// terminada: la copia de memoria del juego (0x1A98D0) se quedaba a medias (rotulos de botones rotos en tiendas y mapa).
+static uint32_t g_sfnCortes = 0, g_sfnCortePc = 0;
 bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
                                      R5900Context *ctx,
                                      uint32_t targetPc,
@@ -2228,6 +2214,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     // this charge bounds straight-line call chains that have no local loop.
     if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
     {
+        ++g_sfnCortes;
+        g_sfnCortePc = targetPc;
         return false;
     }
 
@@ -2276,6 +2264,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
 
     RecompiledFunction targetFn = lookupFunction(targetPc);
     const uint32_t entryPc = ctx->pc;
+    const uint32_t sfnCortes0 = g_sfnCortes;
     g_sfnCurPc = targetPc;
     targetFn(rdram, ctx, this);
     g_sfnCurPc = sourcePc;
@@ -2285,7 +2274,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         return false;
     }
 
-    if (ctx->pc == entryPc)
+    if (ctx->pc == entryPc && !(g_sfnCortes != sfnCortes0 && g_sfnCortePc == entryPc))
     {
         ctx->pc = fallthroughPc;
     }
@@ -3110,7 +3099,12 @@ bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
                 cycles = 16u;
         }
     }
-    return m_eeScheduler->checkpointDue(cycles);
+    if (!m_eeScheduler->checkpointDue(cycles))
+        return false;
+    const R5900Context *const sfnC = m_eeScheduler->currentContext();
+    ++g_sfnCortes;
+    g_sfnCortePc = sfnC ? sfnC->pc : 0u;
+    return true;
 }
 
 [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)

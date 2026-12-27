@@ -390,6 +390,7 @@ add_library(ps2_runtime STATIC
     src/lib/gs/gs_cpu_backend.cpp
     src/lib/gs/gs_gpu_backend.cpp
     src/lib/sfn_options.cpp
+    src/lib/sfn_voices.cpp
     src/lib/ps2_iop_host.cpp
     src/lib/ps2_memory.cpp
     src/lib/ps2_pad.cpp
@@ -414,6 +415,8 @@ file(GLOB VU1REC2_SRC_FILES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/vu/rec2/*.cpp"
 )
 target_sources(ps2_runtime PRIVATE ${VU1REC2_SRC_FILES})
+# SFN (20-12): geometria nativa, los bucles de vertices del VU1 a mano (los llaman los programas de rec2)
+target_sources(ps2_runtime PRIVATE src/lib/vu/ps2_vu1_lotes.cpp)
 
 # SFN: RelWithDebInfo usa /Ob1 (solo se inlinean las funciones marcadas inline). El rasterizador del GS y el
 # VU1 traducido dependen de muchas funciones pequenas: en el runtime se permite el inlining completo.
@@ -476,6 +479,9 @@ set_source_files_properties(src/lib/sfn_profiler.cpp PROPERTIES SKIP_UNITY_BUILD
 # SFN (17-11): version publicada (ISO del jugador, parche de la traduccion, modo release); tambien usa windows.h
 target_sources(ps2_runtime PRIVATE src/lib/sfn_gamedata.cpp)
 set_source_files_properties(src/lib/sfn_gamedata.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+# SFN (27-12): actualizador (GitHub); usa windows.h y winhttp
+target_sources(ps2_runtime PRIVATE src/lib/sfn_update.cpp)
+set_source_files_properties(src/lib/sfn_update.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 # SFN: informacion de depuracion (lineas y funciones internas) en los ficheros calientes, para el perfilador.
 # No cambia el codigo generado.
 set_source_files_properties(src/lib/gs/gs_cpu_backend.cpp src/lib/ps2_vif1_interpreter.cpp src/lib/vu/ps2_vu1_rec.cpp
@@ -485,7 +491,7 @@ set_source_files_properties(${SFN_VU1REC_FILES} PROPERTIES COMPILE_OPTIONS "/Z7"
 # SFN: clang-cl no aplica las reglas de alias de C++ por defecto: tras cada escritura en un registro del VU
 # (float) recargaba de memoria el contexto (punteros, contador de ciclos). El codigo del VU1 solo reinterpreta
 # tipos con memcpy, que es valido con -fstrict-aliasing.
-set_property(SOURCE ${VU1REC_SRC_FILES} ${VU1REC2_SRC_FILES} src/lib/vu/ps2_vu1_rec.cpp APPEND PROPERTY COMPILE_OPTIONS "/clang:-fstrict-aliasing")# SFN: GS en GPU (gs_gpu_backend.cpp) usa GLFW para su contexto de OpenGL; GLFW va dentro de raylib.
+set_property(SOURCE ${VU1REC_SRC_FILES} ${VU1REC2_SRC_FILES} src/lib/vu/ps2_vu1_rec.cpp src/lib/vu/ps2_vu1_lotes.cpp APPEND PROPERTY COMPILE_OPTIONS "/clang:-fstrict-aliasing")# SFN: GS en GPU (gs_gpu_backend.cpp) usa GLFW para su contexto de OpenGL; GLFW va dentro de raylib.
 target_include_directories(ps2_runtime PRIVATE "${raylib_SOURCE_DIR}/src/external/glfw/include")
 
 file(GLOB RUNNER_SRC_FILES CONFIGURE_DEPENDS

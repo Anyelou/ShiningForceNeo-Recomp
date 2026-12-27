@@ -7,11 +7,14 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <objbase.h>
+#include <shobjidl.h> // SFN (19-12): dialogo para elegir la copia japonesa (fichero o carpeta)
 #include <fcntl.h>
 #include <io.h>
 #include <dxgi.h> // SFN (23-11): tarjeta grafica para el perfil de la primera vez
 
 #include "sfn_gamedata.h"
+#include "sfn_update.h"
+#include "sfn_voices.h"
 
 #include <algorithm>
 #include <cctype>
@@ -29,6 +32,7 @@
 
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
 
 namespace
 {
@@ -509,7 +513,7 @@ namespace
                 hecho += f->tam;
                 continue;
             }
-            fase(std::string(T(ingles, "Copiando ", "Copying ")) + e.nombre + T(ingles, " de la ISO…", " from the ISO…"),
+            fase(std::string(T(ingles, "Copiando ", "Copying ")) + e.nombre + T(ingles, " de la ISO...", " from the ISO..."),
                  static_cast<float>(hecho) / static_cast<float>(total));
             Escritor w(parcial);
             if (!w.ok())
@@ -622,7 +626,7 @@ namespace
         if (!src)
             return T(ingles, "No se puede leer game\\DIRIMAGE.DAT.", "Cannot read game\\DIRIMAGE.DAT.");
         CreateDirectoryW(ancho(sfnCarpetaJuego(1)).c_str(), nullptr);
-        fase(T(ingles, "Aplicando la traducción al español…", "Applying the Spanish translation…"), static_cast<float>(hecho) / static_cast<float>(total));
+        fase(T(ingles, "Aplicando la traducción al español...", "Applying the Spanish translation..."), static_cast<float>(hecho) / static_cast<float>(total));
         const std::wstring imgEs = dirJ(1) + L"DIRIMAGE.DAT", imgEsParcial = imgEs + L".partial", infoEs = dirJ(1) + L"DIRINFO.BIN";
         Escritor w(imgEsParcial);
         std::string error;
@@ -735,7 +739,7 @@ namespace
         else
             return T(ingles, "Error al escribir game_es\\DIRINFO.BIN.", "Error writing game_es\\DIRINFO.BIN.");
         // El resto, igual que en ingles: enlaces duros (no ocupan sitio) o copias.
-        fase(T(ingles, "Terminando…", "Finishing…"), static_cast<float>(hecho) / static_cast<float>(total));
+        fase(T(ingles, "Terminando...", "Finishing..."), static_cast<float>(hecho) / static_cast<float>(total));
         for (const FicheroEsperado &e : kFicheros)
         {
             if (std::strcmp(e.nombre, "DIRIMAGE.DAT") == 0 || std::strcmp(e.nombre, "DIRINFO.BIN") == 0)
@@ -789,7 +793,9 @@ namespace
             return false;
         if (l.rfind("[sfn", 0) != 0)
             return true;
-        static const char *kSi[] = {"[sfn:datos]", "[sfn:release]", "[sfn:opciones]", "[sfn:vsync-red]", "[sfn:iopbasura]", "[sfn:gpu] contexto", "[sfn:gs-gpu] "};
+        static const char *kSi[] = {"[sfn:datos]", "[sfn:release]", "[sfn:opciones]", "[sfn:vsync-red]", "[sfn:iopbasura]", "[sfn:gpu] contexto", "[sfn:gs-gpu] ", "[sfn:actualizar]",
+                                    // 27-12: sonido y ritmo (una linea cada 5 s): para los avisos de musica entrecortada
+                                    "[sfn:audio]", "[sfn:audiohueco]", "[sfn:fps]", "[sfn:cargando]", "[sfn:gpu] OpenGL", "[sfn:gpu] dibujo preparado"};
         for (const char *s : kSi)
             if (l.rfind(s, 0) == 0)
                 return true;
@@ -886,6 +892,7 @@ void sfnReleaseIniciar()
     if (s != std::wstring::npos)
         SetCurrentDirectoryW(p.substr(0, s).c_str());
     sfnMigrarNombres();
+    sfnActualizarAlArrancar(); // 27-12: si venimos de una actualizacion, espera a que se cierre la version anterior
     // Registro filtrado; el de la vez anterior se guarda como game_previous.log (antes registro.log).
     MoveFileExW(L"game.log", L"game_previous.log", MOVEFILE_REPLACE_EXISTING);
     HANDLE lectura = nullptr, escritura = nullptr;
@@ -942,6 +949,50 @@ std::string sfnElegirIsoDialogo(bool ingles)
     return estrecho(buf.data());
 }
 
+std::string sfnElegirCopiaJaponesa(bool carpeta, bool ingles)
+{
+    static std::wstring s_ultima; // carpeta de la ultima eleccion
+    std::string r;
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    IFileOpenDialog *d = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d))))
+    {
+        DWORD op = 0;
+        d->GetOptions(&op);
+        d->SetOptions(op | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST | (carpeta ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
+        d->SetTitle(carpeta ? (ingles ? L"Choose the folder with the files of your Japanese copy of Shining Force Neo" : L"Elige la carpeta con los ficheros de tu copia japonesa de Shining Force Neo")
+                            : (ingles ? L"Choose the ISO image of your Japanese copy of Shining Force Neo" : L"Elige la imagen ISO de tu copia japonesa de Shining Force Neo"));
+        if (!carpeta)
+        {
+            const COMDLG_FILTERSPEC tipos[2] = {{ingles ? L"Disc image (*.iso, *.bin, *.img)" : L"Imagen de disco (*.iso, *.bin, *.img)", L"*.iso;*.bin;*.img"},
+                                                {ingles ? L"All files (*.*)" : L"Todos los ficheros (*.*)", L"*.*"}};
+            d->SetFileTypes(2, tipos);
+        }
+        IShellItem *ini = nullptr;
+        if (!s_ultima.empty() && SUCCEEDED(SHCreateItemFromParsingName(s_ultima.c_str(), nullptr, IID_PPV_ARGS(&ini))))
+        {
+            d->SetFolder(ini);
+            ini->Release();
+        }
+        IShellItem *it = nullptr;
+        if (SUCCEEDED(d->Show(GetActiveWindow())) && SUCCEEDED(d->GetResult(&it)))
+        {
+            PWSTR p = nullptr;
+            if (SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p)
+            {
+                r = estrecho(p);
+                s_ultima = std::filesystem::path(p).parent_path().wstring();
+                CoTaskMemFree(p);
+            }
+            it->Release();
+        }
+        d->Release();
+    }
+    if (SUCCEEDED(hrCo))
+        CoUninitialize();
+    return r;
+}
+
 std::string sfnComprobarIso(const std::string &iso, bool ingles)
 {
     {
@@ -972,7 +1023,7 @@ void sfnPrepararIniciar(const std::string &iso, int idioma, bool ingles)
         std::lock_guard<std::mutex> l(t.m);
         t.p = SfnPreparacion{};
         t.p.estado = 1;
-        t.p.fase = ingles ? "Checking the ISO…" : "Comprobando la ISO…";
+        t.p.fase = ingles ? "Checking the ISO..." : "Comprobando la ISO...";
     }
     t.cancelar = false;
     t.hilo = std::thread(trabajar, iso, idioma, ingles);
@@ -1128,6 +1179,9 @@ SfnMejoraInstalado sfnMejoraInstalado()
     r.herramientas = existeW(L"tools\\bin\\ready.txt");
     r.texturas = contar(L"textures_hd", L".png");
     r.videos = contar(L"videos_hd", L".mp4", L"video_");
+    const SfnVocesInfo v = sfnVocesInfo(true);
+    r.voces = v.instaladas ? v.voces : 0;
+    r.vocesVideos = v.instaladas ? v.videos : 0;
     r.subtitulos = contar(L"videos_hd\\subtitles\\en", L".srt") + contar(L"videos_hd\\subtitles\\es", L".srt");
     // textures_hd\pack_info.txt (lo escribe el script): "mode=quick|full"
     if (FILE *f = _wfopen(L"textures_hd\\pack_info.txt", L"rb"))
@@ -1141,7 +1195,7 @@ SfnMejoraInstalado sfnMejoraInstalado()
     return r;
 }
 
-bool sfnMejoraIniciar(int paso, bool completo, bool ingles, std::string &error)
+bool sfnMejoraIniciar(int paso, int modo, bool ingles, std::string &error, const std::string &origen)
 {
     Mejora &mj = mejora();
     std::lock_guard<std::mutex> lk(mj.m);
@@ -1156,13 +1210,21 @@ bool sfnMejoraIniciar(int paso, bool completo, bool ingles, std::string &error)
                        : "Falta la carpeta tools (tools\\upgrade.ps1). Vuelve a descomprimir toda la descarga.";
         return false;
     }
-    static const wchar_t *kPasos[] = {L"tools", L"textures", L"videos", L"subtitles"};
+    static const wchar_t *kPasos[] = {L"tools", L"textures", L"videos", L"subtitles", L"voices"};
     std::error_code ec;
     std::filesystem::create_directories(L"tools\\work", ec);
     DeleteFileW(L"tools\\work\\status.txt");
     MoveFileExW(L"tools\\work\\upgrade.log", L"tools\\work\\upgrade_previous.log", MOVEFILE_REPLACE_EXISTING);
     std::wstring cmd = std::wstring(L"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"tools\\upgrade.ps1\" -Launcher -Step ") +
-                       kPasos[std::clamp(paso, 0, 3)] + L" -Mode " + (completo ? L"full" : L"quick") + L" -Language " + (ingles ? L"en" : L"es");
+                       kPasos[std::clamp(paso, 0, kSfnPasos - 1)] + L" -Mode " + (modo == kSfnTexReparar ? L"repair" : modo == kSfnTexCompleta ? L"full" : L"quick") + L" -Language " + (ingles ? L"en" : L"es");
+    if (paso == kSfnPasoVoces)
+    {
+        std::wstring o = ancho(origen);
+        o.erase(std::remove(o.begin(), o.end(), L'"'), o.end());
+        if (!o.empty() && o.back() == L'\\')
+            o += L'.'; // "D:\" cerraria mal las comillas
+        cmd += L" -Source \"" + o + L"\"";
+    }
     std::vector<wchar_t> linea(cmd.begin(), cmd.end());
     linea.push_back(L'\0');
     // Salida (y errores) al registro; entrada vacia. Solo se heredan estos dos ficheros.
@@ -1228,7 +1290,7 @@ bool sfnMejoraIniciar(int paso, bool completo, bool ingles, std::string &error)
     mj.ultimo.paso = paso;
     mj.ultimo.inicio = static_cast<double>(GetTickCount64()) / 1000.0;
     mj.leido = mj.leidoLog = -1.0;
-    std::fprintf(stderr, "[sfn:mejora] paso %d (%s) iniciado\n", paso, completo ? "completo" : "rapido");
+    std::fprintf(stderr, "[sfn:mejora] paso %d (%s) iniciado\n", paso, modo == kSfnTexCompleta ? "completo" : "rapido");
     return true;
 }
 

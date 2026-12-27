@@ -72,6 +72,28 @@ public static class Reesc {
   public static int[] Juntar(int[] color, int[] alfa) {
     var q=new int[color.Length]; for(int i=0;i<q.Length;i++) q[i]=(color[i]&0xFFFFFF)|((alfa[i]&255)<<24); return q;
   }
+  // 27-12: preparar y componer varias texturas a la vez, en paralelo (mismo resultado que una a una).
+  static System.Threading.Tasks.ParallelOptions Hilos() { return new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, Environment.ProcessorCount) }; }
+  // Devuelve ancho, alto y si es opaca de cada una.
+  public static int[][] Preparar(string[] f, bool[] rellenar, string tmp, int m) {
+    var r = new int[f.Length][];
+    System.Threading.Tasks.Parallel.For(0, f.Length, Hilos(), i => {
+      int w, h; var p = Leer(f[i], out w, out h); bool op = Opaca(p); string n = Path.GetFileName(f[i]);
+      if (!op && rellenar[i]) Sangrar(p, w, h);
+      var q = Margen(p, w, h, m, op); int W = w+2*m, H = h+2*m;
+      Guardar(Path.Combine(tmp, n), SoloColor(q), W, H);
+      if (!op) Guardar(Path.Combine(tmp, "alfa_" + n), AlfaGris(q), W, H);
+      r[i] = new[] { w, h, op ? 1 : 0 }; });
+    return r;
+  }
+  // dirColor: salida de la IA; vacio = se amplia aqui con bicubica lo preparado en tmp.
+  public static void Componer(string[] nombres, int[][] meta, string tmp, string dirColor, string salida, int m) {
+    System.Threading.Tasks.Parallel.For(0, nombres.Length, Hilos(), i => {
+      string n = nombres[i]; int w = meta[i][0], h = meta[i][1], W = w+2*m, H = h+2*m, a1, b1; int[] c, a;
+      if (dirColor.Length == 0) c = Ampliar(Leer(Path.Combine(tmp, n), out a1, out b1), W, H, 4); else c = Leer(Path.Combine(dirColor, n), out a1, out b1);
+      if (meta[i][2] == 1) a = AlfaGris(SoloColor(c)); else a = Ampliar(Leer(Path.Combine(tmp, "alfa_" + n), out a1, out b1), W, H, 4);
+      Guardar(Path.Combine(salida, n), Recortar(Juntar(c, a), W*4, H*4, m*4, w*4, h*4), w*4, h*4); });
+  }
 }
 "@
 Add-Type -TypeDefinition $src -Language CSharp -ReferencedAssemblies System.Drawing
@@ -83,20 +105,10 @@ Remove-Item -Recurse -Force $tmp, $tmpOut, (Join-Path $outputDir "_prep_color") 
 New-Item -ItemType Directory -Force $tmp, $tmpOut | Out-Null
 
 $fileList = if ($only.Count -gt 0) { $only | ForEach-Object { Get-Item (Join-Path $inputDir $_) } } else { Get-ChildItem $inputDir -Filter *.png }
-$meta = @{}
-foreach ($f in $fileList) {
-  $w = 0; $h = 0
-  $p = [Reesc]::Leer($f.FullName, [ref]$w, [ref]$h)
-  $opaca = [Reesc]::Opaca($p)
-  # Texturas de 24 o 16 bits: el alfa 0 del PNG marca el negro (o el color 0000), que el juego solo hace transparente
-  # si TEXA.AEM esta activo. Si se rellenara con el color vecino, sin AEM ese relleno se veria (logo de SEGA, 20-11).
-  if (-not $opaca -and $noBleed -notcontains $f.Name) { [Reesc]::Sangrar($p, $w, $h) }
-  $q = [Reesc]::Margen($p, $w, $h, $margin, $opaca)
-  $anchoM = $w + 2 * $margin; $altoM = $h + 2 * $margin
-  $meta[$f.Name] = @($w, $h, $anchoM, $altoM, $opaca)
-  [Reesc]::Guardar((Join-Path $tmp $f.Name), [Reesc]::SoloColor($q), $anchoM, $altoM)
-  if (-not $opaca) { [Reesc]::Guardar((Join-Path $tmp ("alfa_" + $f.Name)), [Reesc]::AlfaGris($q), $anchoM, $altoM) }
-}
+$fileList = @($fileList); $nombres = [string[]]@($fileList | ForEach-Object Name); $meta = @()
+# Texturas de 24 o 16 bits: el alfa 0 del PNG marca el negro (o el color 0000), que el juego solo hace transparente
+# si TEXA.AEM esta activo. Si se rellenara con el color vecino, sin AEM ese relleno se veria (logo de SEGA, 20-11).
+if ($nombres.Count) { $meta = [Reesc]::Preparar([string[]]@($fileList | ForEach-Object FullName), [bool[]]@($nombres | ForEach-Object { $noBleed -notcontains $_ }), $tmp, $margin) }
 
 $t0 = Get-Date
 if ($model -ne "lanczos") {
@@ -124,18 +136,6 @@ if ($model -ne "lanczos") {
 }
 $tIa = ((Get-Date) - $t0).TotalSeconds
 
-foreach ($n in $meta.Keys) {
-  $m = $meta[$n]; $w = $m[0]; $h = $m[1]; $anchoM = $m[2]; $altoM = $m[3]; $opaca = $m[4]
-  if ($model -eq "lanczos") {
-    $c = [Reesc]::Leer((Join-Path $tmp $n), [ref]$anchoM, [ref]$altoM); $c = [Reesc]::Ampliar($c, $anchoM, $altoM, 4)
-  } else {
-    $anchoIa = 0; $altoIa = 0; $c = [Reesc]::Leer((Join-Path $tmpOut $n), [ref]$anchoIa, [ref]$altoIa)
-  }
-  if ($opaca) { $a = [Reesc]::AlfaGris([Reesc]::SoloColor($c)) }
-  else { $anchoA = 0; $altoA = 0; $a0 = [Reesc]::Leer((Join-Path $tmp ("alfa_" + $n)), [ref]$anchoA, [ref]$altoA); $a = [Reesc]::Ampliar($a0, $anchoA, $altoA, 4) }
-  $r = [Reesc]::Juntar($c, $a)
-  $r = [Reesc]::Recortar($r, $anchoM * 4, $altoM * 4, $margin * 4, $w * 4, $h * 4)
-  [Reesc]::Guardar((Join-Path $outputDir $n), $r, $w * 4, $h * 4)
-}
+if ($nombres.Count) { [Reesc]::Componer($nombres, $meta, $tmp, $(if ($model -eq "lanczos") { "" } else { $tmpOut }), $outputDir, $margin) }
 Remove-Item -Recurse -Force $tmp, $tmpOut
-"modelo=$model texturas=$($meta.Count) segundos_ia=$([math]::Round($tIa,1))"
+"modelo=$model texturas=$($nombres.Count) segundos_ia=$([math]::Round($tIa,1))"

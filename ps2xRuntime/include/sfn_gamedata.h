@@ -61,7 +61,7 @@ SfnPreparacion sfnPrepararEstado();
 void sfnPrepararCancelar();
 
 // SFN (23-11): pantalla "Mejorar version" del lanzador. Cada paso es tools\upgrade.ps1 -Step <tools|textures|videos|
-// subtitles> -Launcher, sin ventana: su avance se lee de tools\work\status.txt y lo que escribe (el suyo y el de los
+// subtitles|voices> -Launcher, sin ventana: su avance se lee de tools\work\status.txt y lo que escribe (el suyo y el de los
 // programas que lanza) va a tools\work\upgrade.log, cuyas ultimas lineas se ven en la pantalla.
 enum
 {
@@ -69,6 +69,8 @@ enum
     kSfnPasoTexturas = 1,     // textures_hd\ a partir de game\DIRIMAGE.DAT
     kSfnPasoVideos = 2,       // videos_hd\video_NN.mp4 a partir de game\SFBGM.AFS
     kSfnPasoSubtitulos = 3,   // videos_hd\subtitles\ (ficheros del port)
+    kSfnPasoVoces = 4,        // voices_jp\ a partir de la copia japonesa del jugador (19-12)
+    kSfnPasos = 5
 };
 struct SfnMejoraInstalado
 {
@@ -78,6 +80,7 @@ struct SfnMejoraInstalado
     bool texturasCompletas = false; // paquete completo (no el rapido)
     int videos = 0;                 // videos_hd\video_NN.mp4
     int subtitulos = 0;             // .srt en videos_hd\subtitles\en y \es
+    int voces = 0, vocesVideos = 0; // voices_jp: voces japonesas y videos con su sonido (19-12)
 };
 // Cuenta lo instalado (recorre carpetas: no en cada fotograma).
 SfnMejoraInstalado sfnMejoraInstalado();
@@ -93,7 +96,18 @@ struct SfnMejoraEstado
     double segundos = 0.0; // tiempo que lleva (o que tardo, si ya termino)
     std::vector<std::string> registro; // ultimas lineas de tools\work\upgrade.log (UTF-8 valido)
 };
-// completo: texturas, el paquete entero (si no, solo menus, letras y retratos).
-bool sfnMejoraIniciar(int paso, bool completo, bool ingles, std::string &error);
+// modo (texturas): rapida (menus, letras y retratos), completa (el paquete entero) o reparar (27-12: solo las caras y los
+// fondos de los dialogos de un paquete ya hecho). Los demas pasos no lo usan.
+enum
+{
+    kSfnTexRapida = 0,
+    kSfnTexCompleta = 1,
+    kSfnTexReparar = 2
+};
+// origen: paso de las voces, la copia japonesa (ISO o carpeta, UTF-8).
+bool sfnMejoraIniciar(int paso, int modo, bool ingles, std::string &error, const std::string &origen = {});
+// SFN (19-12): dialogo de Windows para elegir la copia japonesa: la imagen ISO o, con 'carpeta', la carpeta con sus
+// ficheros. Devuelve la ruta en UTF-8 o "" si se cancela.
+std::string sfnElegirCopiaJaponesa(bool carpeta, bool ingles);
 SfnMejoraEstado sfnMejoraEstado();
 void sfnMejoraCancelar();

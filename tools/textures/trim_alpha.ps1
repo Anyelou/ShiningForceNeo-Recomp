@@ -13,7 +13,7 @@ $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
 if (-not ("AlfaRecorte" -as [type])) {
   Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
-using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
+using System; using System.IO; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
 public static class AlfaRecorte {
   static int[] Leer(string f, out int w, out int h) {
     using (var b0 = new Bitmap(f)) { w = b0.Width; h = b0.Height;
@@ -39,14 +39,15 @@ public static class AlfaRecorte {
       Marshal.Copy(p, 0, bd.Scan0, p.Length); b.UnlockBits(bd); b.Save(hd, ImageFormat.Png); }
     return n;
   }
+  // Varias a la vez, en paralelo (27-12).
+  public static int[] AplicarVarias(string[] o, string[] hd) {
+    var r = new int[o.Length]; System.Threading.Tasks.Parallel.For(0, o.Length, i => { r[i] = File.Exists(o[i]) ? Aplicar(o[i], hd[i]) : 0; }); return r;
+  }
 }
 "@
 }
 $lista = if ($only.Count) { $only } else { Get-ChildItem $work -Filter *.png | ForEach-Object Name }
-$cambiadas = 0; $t0 = Get-Date
-foreach ($n in $lista) {
-  $o = Join-Path $originals $n; if (-not (Test-Path $o)) { continue }
-  $r = [AlfaRecorte]::Aplicar($o, (Join-Path $work $n))
-  if ($r -gt 0) { $cambiadas++ } elseif ($r -lt 0) { "  tamano distinto: $n" }
-}
+$lista = @($lista); $cambiadas = 0; $t0 = Get-Date
+$r = [AlfaRecorte]::AplicarVarias([string[]]@($lista | ForEach-Object { Join-Path $originals $_ }), [string[]]@($lista | ForEach-Object { Join-Path $work $_ }))
+for ($i = 0; $i -lt $lista.Count; $i++) { if ($r[$i] -gt 0) { $cambiadas++ } elseif ($r[$i] -lt 0) { "  tamano distinto: $($lista[$i])" } }
 "alfa recortado en $cambiadas de $($lista.Count) texturas ($([math]::Round(((Get-Date) - $t0).TotalMinutes, 1)) min)"

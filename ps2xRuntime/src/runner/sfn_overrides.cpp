@@ -8,6 +8,8 @@
 #include "ps2_runtime_macros.h"
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
+#include <filesystem>
+#include "sfn_voices.h"   // SFN (19-12): doblaje japones
 #include "sfn_gamedata.h" // SFN (17-11): modo release (sin ficheros de prueba)
 #include <cstdint>
 #include <algorithm>
@@ -309,6 +311,15 @@ namespace
             std::memcpy(dst + 96u, rdram + (a1 & 0x1FFFFFFu), qwc * 16u);
         if (++n <= 5u)
             std::cerr << "[sfn:li] a0=0x" << std::hex << a0 << " a1=0x" << a1 << " dbp=0x" << (hdr[5] & 0x3FFFu) << " psm=0x" << ((hdr[5] >> 24) & 0x3Fu) << " qwc=0x" << qwc << std::dec << std::endl;
+        // SFN diagnostico (22-12, sfn_li_diag.txt): guarda los datos de cada subida grande tal como los da el juego.
+        static const bool s_diagLi = [] { FILE *f = std::fopen("sfn_li_diag.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
+        if (s_diagLi && qwc >= 0x800u)
+        {
+            char nom[64];
+            std::snprintf(nom, sizeof nom, "sfn_li_%04u_%04x.raw", n, hdr[5] & 0x3FFFu);
+            std::fprintf(stderr, "[sfn:lidiag] #%u dbp=%x a1=%x qwc=%x\n", n, hdr[5] & 0x3FFFu, a1, qwc);
+            if (FILE *f = std::fopen(nom, "wb")) { std::fwrite(dst + 96u, 1, qwc * 16u, f); std::fclose(f); }
+        }
         mem.submitGifPacket(GifPathId::Path3, dst, tot * 16u, true);
         SET_GPR_U32(ctx, 2, 0u);
     }
@@ -353,7 +364,7 @@ namespace
     // juego se quedaba en "For that, I thank you..."). La funcion nativa de guion 0x19c (0x20AE50) pregunta
     // el estado del canal n con 0x1DC1A0: 1-4 = sonando, 0/5/6 = terminado. Si un canal lleva mucho "sonando"
     // dentro de esa espera, se informa PLAYEND (5) para que el guion continue. (Antes 1,5 s; desde que el IOP reparte bien
-    // el tiempo, el audio avanza y esto solo es una red de seguridad: 15 s.)
+    // el tiempo, el audio avanza y esto solo es una red de seguridad.)
     PS2Runtime::RecompiledFunction g_origEspSonido = nullptr, g_origEstSonido = nullptr;
     bool g_sfnEnEspSonido = false;
     void sfnEstSonido(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -368,7 +379,7 @@ namespace
         if (t0[canal] == std::chrono::steady_clock::time_point{} || ahora - ultimo[canal] > std::chrono::milliseconds(500))
             t0[canal] = ahora; // espera nueva
         ultimo[canal] = ahora;
-        if (ahora - t0[canal] > std::chrono::milliseconds(15000)) // red de seguridad: con el IOP arreglado las voces ya terminan solas
+        if (ahora - t0[canal] > std::chrono::milliseconds(30000)) // 19-12: 30 s (la voz japonesa mas larga dura 22,9 s); red de seguridad: con el IOP arreglado las voces ya terminan solas
         {
             SET_GPR_U32(ctx, 2, 5u);
             static int n = 0;
@@ -380,6 +391,67 @@ namespace
         g_sfnEnEspSonido = true;
         if (g_origEspSonido) g_origEspSonido(rdram, ctx, runtime);
         g_sfnEnEspSonido = false;
+    }
+    // SFN (19-12): doblaje japones (sfn_voices.cpp).
+    // 0x139218(particion a0, entrada a1, fname a2, *dir a3, *sector t0, *sectores t1): sitio de una entrada de un AFS; lo
+    // usan todas las voces al arrancar. Devuelve 0 si va bien. El unico AFS del juego es SFBGM.AFS.
+    PS2Runtime::RecompiledFunction g_origAfsSitio = nullptr, g_origDirSitio = nullptr, g_origDirTam = nullptr;
+    void sfnAfsSitio(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        // La original suma los tamanos de todas las entradas anteriores (hasta 5486 vueltas) y el planificador la puede
+        // cortar a la mitad: no se puede cambiar su resultado al volver. Con voz japonesa se hace aqui todo lo que hace ella.
+        const uint32_t particion = GPR_U32(ctx, 4), entrada = GPR_U32(ctx, 5);
+        const auto u32 = [rdram](uint32_t d) { uint32_t v; std::memcpy(&v, rdram + (d & 0x1FFFFFFu), 4); return v; };
+        const uint32_t afs = particion < 256u ? u32(0x00357040u + particion * 4u) : 0u; // 0x350000 + 28736
+        uint32_t sector = 0, sectores = 0;
+        if (afs < 0x00100000u || afs >= 0x01FFF000u || entrada >= u32(afs + 8u) || !sfnVocesVoz(entrada, sector, sectores))
+        {
+            g_origAfsSitio(rdram, ctx, runtime);
+            return;
+        }
+        const auto poner = [rdram](uint32_t d, uint32_t v) { std::memcpy(rdram + (d & 0x1FFFFFFu), &v, 4); };
+        char *nombre = reinterpret_cast<char *>(rdram + (GPR_U32(ctx, 6) & 0x1FFFFFFu));
+        const char *origen = reinterpret_cast<const char *>(rdram + ((afs + 16u) & 0x1FFFFFFu));
+        size_t n = 0;
+        while (n < 256u && origen[n]) ++n;
+        std::memmove(nombre, origen, n);
+        std::memset(nombre + n, 0, 256u - n);
+        poner(GPR_U32(ctx, 7), u32(afs + 272u));
+        poner(GPR_U32(ctx, 8), u32(afs + 276u) + sector);
+        poner(GPR_U32(ctx, 9), sectores);
+        SET_GPR_U32(ctx, 2, 0u);
+        ctx->pc = GPR_U32(ctx, 31);
+    }
+    // Tabla de DIRINFO.BIN en memoria: *(gp-29284) -> cabecera cuyo primer dato es la lista (16 bytes por entrada:
+    // 0, 0, desplazamiento, tamano).
+    uint32_t sfnDirDato(const uint8_t *rdram, const R5900Context *ctx, uint32_t entrada, uint32_t campo)
+    {
+        uint32_t p = 0;
+        std::memcpy(&p, rdram + ((GPR_U32(ctx, 28) - 29284u) & 0x1FFFFFCu), 4);
+        std::memcpy(&p, rdram + (p & 0x1FFFFFCu), 4);
+        std::memcpy(&p, rdram + ((p + entrada * 16u + campo) & 0x1FFFFFCu), 4);
+        return p;
+    }
+    // 0x1AAEA0(entrada a0, *fichero a1, *desplazamiento a2, *tamano a3): lo primero que hace el cargador (de uno en uno).
+    void sfnDirSitio(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t entrada = GPR_U32(ctx, 4), pTam = GPR_U32(ctx, 7);
+        const uint32_t despl = sfnDirDato(rdram, ctx, entrada, 8u), tam = sfnDirDato(rdram, ctx, entrada, 12u);
+        g_origDirSitio(rdram, ctx, runtime);
+        if (const uint32_t nuevo = sfnVocesEntrada(entrada, despl, tam))
+        {
+            const uint32_t r = (nuevo + 2047u) & ~2047u;
+            std::memcpy(rdram + (pTam & 0x1FFFFFFu), &r, 4);
+        }
+    }
+    // 0x1AB460(entrada a0) -> tamano redondeado a sectores: para reservar memoria antes de cargar.
+    void sfnDirTam(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t entrada = GPR_U32(ctx, 4), tam = sfnDirDato(rdram, ctx, entrada, 12u);
+        g_origDirTam(rdram, ctx, runtime);
+        const uint32_t r = sfnVocesTamReserva(entrada, tam);
+        if (r != tam)
+            SET_GPR_U32(ctx, 2, (r + 2047u) & ~2047u);
     }
     PS2Runtime::RecompiledFunction g_origPoll = nullptr;
 
@@ -611,6 +683,75 @@ namespace
     {
         if (a0 >= 0x100000u && a0 < 0x1FFFFF0u) { std::memcpy(&g_sfnMovieId, rdram + a0, 4); g_sfnMovieNew = true; if (g_sfnVid0T < 0) g_sfnVid0T = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_sfnT00).count(); std::cerr << "[sfn:mov] el juego pide el video " << g_sfnMovieId << std::endl; }
     }
+    // Prueba (19-12, sfn_voces_estres.txt, solo desarrollo): con una partida en marcha arranca voces al azar en su canal
+    // (1) por las funciones del juego; un tercio enteras y el resto cortadas enseguida, como al saltar los dialogos.
+    // Una llamada por fotograma. El planificador puede cortarlas: se vuelve por una direccion libre (kVuelta) que repone los
+    // registros y repite la funcion de la que se partio.
+    constexpr uint32_t kEstresVuelta = 0x1DC108u, kEstresDesde = 0x1ACC60u;
+    R5900Context g_estresAntes{};
+    int g_estresLlamada = 0; // 0 libre, 1 en marcha, 2 ha vuelto
+    uint32_t g_estresV0 = 0;
+    void sfnEstresVuelta(uint8_t *, R5900Context *ctx, PS2Runtime *)
+    {
+        g_estresV0 = GPR_U32(ctx, 2);
+        *ctx = g_estresAntes;
+        ctx->pc = kEstresDesde;
+        g_estresLlamada = 2;
+    }
+    // true: hay una llamada a medias y el gancho debe volver sin hacer nada mas.
+    bool sfnVocesEstres(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        static const bool prueba = !sfnModoRelease() && std::filesystem::exists("sfn_voces_estres.txt");
+        if (!prueba || g_sfnLecturaMando.load() < 3600u || sfnMovieState() == 1)
+            return false;
+        using reloj = std::chrono::steady_clock;
+        static uint32_t azar = 20261219u, entrada = 0, marco = 0, limite = 0, pedida = 0;
+        static uint32_t enteras = 0, cortadas = 0, colgadas = 0;
+        static bool sonando = false;
+        static reloj::time_point t0;
+        const auto otro = [] { azar = azar * 1664525u + 1013904223u; return azar >> 8; };
+        const auto llamar = [&](uint32_t dir) -> bool
+        {
+            pedida = dir;
+            g_estresAntes = *ctx;
+            g_estresLlamada = 1;
+            SET_GPR_U32(ctx, 4, 1u);
+            SET_GPR_U32(ctx, 29, GPR_U32(ctx, 29) - 512u);
+            SET_GPR_U32(ctx, 31, kEstresVuelta);
+            ctx->pc = dir;
+            runtime->lookupFunction(dir)(rdram, ctx, runtime);
+            return true;
+        };
+        if (g_estresLlamada == 2)
+        {
+            g_estresLlamada = 0;
+            if (pedida != 0x1DC1A0u) return false;
+            const uint32_t st = g_estresV0;
+            const double s = std::chrono::duration<double>(reloj::now() - t0).count();
+            const bool fin = st == 0u || st == 5u || st == 6u;
+            if (!fin && limite == 0u && s < 40.0) return false;
+            if (!fin && limite != 0u && marco < limite) return false;
+            if (fin) ++enteras;
+            else if (limite != 0u) ++cortadas;
+            else ++colgadas;
+            if (limite == 0u || fin)
+                std::fprintf(stderr, "[sfn:estres] voz %u %s en %.2f s (estado %u)\n", entrada, fin ? "termina" : "COLGADA", s, st);
+            if (((enteras + cortadas + colgadas) % 25u) == 0u)
+                std::fprintf(stderr, "[sfn:estres] enteras %u, cortadas %u, colgadas %u\n", enteras, cortadas, colgadas);
+            sonando = false;
+            return false;
+        }
+        if (g_estresLlamada != 0) return false;
+        ++marco;
+        if (sonando) return llamar(0x1DC1A0u);
+        entrada = 26u + otro() % 5461u;
+        limite = (otro() % 3u) == 0u ? 0u : marco + 1u + otro() % 25u;
+        std::memcpy(rdram + 0x00451420u + 36u + 104u + 16u, &entrada, 4); // lo que hace 0x1DBFC0; 0x1DC020 para la anterior
+        t0 = reloj::now();
+        sonando = true;
+        return llamar(0x1DC020u);
+    }
+
 #define SFN_TRACE_GUEST(TAG, ADDR)                                                                          \
     PS2Runtime::RecompiledFunction g_orig_##TAG = nullptr;                                                   \
     void sfnGuest_##TAG(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)                              \
@@ -620,6 +761,7 @@ namespace
                        ra = GPR_U32(ctx, 31);                                                                \
         if ((ADDR) == 0x19EFC0) sfnVsyncHook(runtime);                                                       \
         if ((ADDR) == 0x1AF430) sfnMovieNote(rdram, a0);                                                     \
+        if ((ADDR) == kEstresDesde && sfnVocesEstres(rdram, ctx, runtime)) return;                           \
         static uint32_t entries = 0;                                                                         \
         if (kSfnDiag && #TAG[0] == 'V' && ++entries <= 8u)                                                               \
             std::cerr << "[sfn] ENTRA " #TAG " #" << std::dec << entries << std::hex << " ra=0x" << ra     \
@@ -1789,6 +1931,19 @@ namespace
             runtime.replaceFunction(0x001DC1A0u, &sfnEstSonido);
         }
         else std::cerr << "[sfn] sin 0x20AE50/0x1DC1A0 (espera de voces)" << std::endl;
+
+        // SFN (19-12): doblaje japones
+        g_origAfsSitio = runtime.lookupFunction(0x00139218u);
+        g_origDirSitio = runtime.lookupFunction(0x001AAEA0u);
+        if (!sfnModoRelease() && std::filesystem::exists("sfn_voces_estres.txt")) runtime.replaceFunction(kEstresVuelta, &sfnEstresVuelta);
+        g_origDirTam = runtime.lookupFunction(0x001AB460u);
+        if (g_origAfsSitio) runtime.replaceFunction(0x00139218u, &sfnAfsSitio); else std::cerr << "[sfn] sin 0x139218 (doblaje)" << std::endl;
+        if (g_origDirSitio && g_origDirTam)
+        {
+            runtime.replaceFunction(0x001AAEA0u, &sfnDirSitio);
+            runtime.replaceFunction(0x001AB460u, &sfnDirTam);
+        }
+        else std::cerr << "[sfn] sin 0x1AAEA0/0x1AB460 (doblaje)" << std::endl;
 
         g_origCriError = runtime.lookupFunction(0x001502B8u);
         runtime.replaceFunction(0x001502B8u, &sfnTraceCriError);

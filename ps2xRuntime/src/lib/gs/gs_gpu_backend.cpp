@@ -1237,6 +1237,24 @@ struct GSGpuBackend::Impl
         return t;
     }
 
+    // SFN (27-12): programas compilados antes de arrancar el juego (sfnGsGpuPreparar). Si algo falla no se apunta nada y
+    // asegurar() lo intenta como siempre.
+    bool preparado = false;
+    void preparar(GLFWwindow *w)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        glfwMakeContextCurrent(w);
+        if (cargarGl(gl))
+        {
+            esc = escalaPedida();
+            preparado = compilarProgramas();
+            gl.Finish();
+        }
+        glfwMakeContextCurrent(nullptr);
+        std::fprintf(stderr, "[sfn:gpu] dibujo preparado antes de arrancar: %s, %.1f s\n", preparado ? "si" : "no",
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+
     // Se llama al empezar cada operacion del hilo del GS. Devuelve si la GPU esta activa.
     bool asegurar()
     {
@@ -1263,7 +1281,7 @@ struct GSGpuBackend::Impl
         if (cpu.GetTransferSnapshot().direction == 0u)
             return false;
         glfwMakeContextCurrent(w);
-        if (!cargarGl(gl))
+        if (!preparado && !cargarGl(gl))
         {
             fallo = true;
             return false;
@@ -1285,7 +1303,9 @@ struct GSGpuBackend::Impl
         }
         esc = escalaPedida();
         const auto tCompilar = std::chrono::steady_clock::now();
-        const bool compilados = compilarProgramas();
+        const bool compilados = preparado || compilarProgramas(); // preparado: ya hechos antes de arrancar (preparar)
+        if (preparado)
+            ponerEscala();
         std::fprintf(stderr, "[sfn:gpu] shaders compilados en %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - tCompilar).count());
         if (!compilados)
         {
@@ -2231,6 +2251,26 @@ struct GSGpuBackend::Impl
         return true;
     }
 
+    // SFN (27-12): iconos del menu en anillo, retratos y fondos de los dialogos. El juego los dibuja en pixeles enteros con la
+    // textura de centro a centro de texel (u 0,5..54,5 para 54 pixeles): en el GS el pixel X lee la textura en X, justo el
+    // centro del texel. El bucle de siempre evalua en X + 0,5, medio texel de mas: al final del rectangulo asomaba el dibujo
+    // vecino de la lamina (raya fina bajo el cofre y a su derecha) y en las uniones de las piezas se perdia medio texel. Se
+    // quita ese medio texel solo si los dos extremos caen en ,5: las letras y las cifras (extremos enteros) no cambian. Solo
+    // con texturas de paleta: las pasadas a pantalla completa siguen igual. sfn_sprite_medio.txt vuelve a lo de antes.
+    static bool sfnSpriteCentros(uint32_t psm, float a, float b, float &ua, float &ub, bool enteras = false)
+    {
+        static const bool viejo = [] { FILE *t = std::fopen("sfn_sprite_medio.txt", "r"); if (t) std::fclose(t); return t != nullptr; }();
+        if (viejo || (psm != 0x13u && psm != 0x14u && psm != 0x1Bu && psm != 0x24u && psm != 0x2Cu))
+            return false;
+        auto medio = [](float u) { return std::fabs(u - std::floor(u) - 0.5f) < 0.02f; };
+        if (a != std::floor(a) || b != std::floor(b) || !medio(ua) || !medio(ub) || std::fabs(ub - ua) < 0.5f)
+            return false;
+        const float d = ub > ua ? 0.5f : -0.5f;
+        ua -= d;
+        ub += enteras ? d : -d;
+        return true;
+    }
+
     bool prepararPrim(const GSPrimitiveBatch &b, uint32_t *r)
     {
         const GSDrawState &st = b.state;
@@ -2346,6 +2386,23 @@ struct GSGpuBackend::Impl
                         r[34] = static_cast<uint32_t>(p0);
                         r[36] = fbits(static_cast<float>(sp));
                     }
+                    // Diagnostico (27-12): sfn_sprite_lista.txt con una lectura del mando apunta los 400 rectangulos siguientes.
+                    static const int s_lista = [] { int n = -1; if (FILE *f = std::fopen("sfn_sprite_lista.txt", "r")) { if (std::fscanf(f, "%d", &n) != 1) n = 0; std::fclose(f); } return n; }();
+                    static int s_nLista = 0;
+                    extern std::atomic<uint32_t> g_sfnLecturaMando;
+                    if (s_lista >= 0 && s_nLista < 400 && g_sfnLecturaMando.load(std::memory_order_relaxed) >= static_cast<uint32_t>(s_lista) && ++s_nLista)
+                        std::fprintf(stderr, "[sfn:rect] psm=%x tex=%ux%u tbp=%x xy=(%.4f,%.4f)-(%.4f,%.4f) of=%.4f,%.4f uv=(%.4f,%.4f)-(%.4f,%.4f)\n", static_cast<unsigned>(ctx.tex0.psm),
+                                     static_cast<unsigned>(st.textureWidth), static_cast<unsigned>(st.textureHeight), static_cast<unsigned>(ctx.tex0.tbp0), v0.x, v0.y, v1.x, v1.y,
+                                     ctx.xyoffset.ofx / 16.0, ctx.xyoffset.ofy / 16.0, u0f, v0f, u1f, v1f);
+                    // Bits 12 y 13: el shader no lee fuera de los texeles del rectangulo (a resolucion interna, el filtro).
+                    // SFN (27-12): retratos y fondos de los dialogos: piezas de 64x64 dibujadas a 64 pixeles con la textura de 0,5 a
+                    // 63,5 (medido con sfn_sprite_lista.txt). En cada union se perdia un texel y, a resolucion interna, las lineas del
+                    // dibujo daban un salto. Se leen enteras, de 0 a 64. Se reconocen por la altura (un texel menos que los pixeles):
+                    // el ancho puede venir estrechado en panoramico. A x1 se queda como en la consola. sfn_cara_vieja.txt: como antes.
+                    static const bool s_caraVieja = [] { FILE *f = std::fopen("sfn_cara_vieja.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
+                    const bool enteras = esc > 1u && !s_caraVieja && std::fabs(std::fabs(v1f - v0f) + 1.0f - std::fabs(v1.y - v0.y)) < 0.02f;
+                    if (sfnSpriteCentros(ctx.tex0.psm, v0.x, v1.x, u0f, u1f, enteras)) r[0] |= 1u << 12;
+                    if (sfnSpriteCentros(ctx.tex0.psm, v0.y, v1.y, v0f, v1f, enteras)) r[0] |= 1u << 13;
                 }
                 r[37] = fbits(u0f);
                 r[38] = fbits(v0f);
@@ -2387,6 +2444,11 @@ struct GSGpuBackend::Impl
             r[33] = fbits(fx0); r[34] = fbits(fy0); r[35] = fbits(fx1); r[36] = fbits(fy1); r[37] = fbits(fx2); r[38] = fbits(fy2);
             r[39] = fbits(denom < 0.0f ? -1.0f : 1.0f);
             r[40] = fbits(1.0f / std::fabs(denom));
+            // SFN (27-12): en lo translucido, a resolucion interna, la arista compartida se pinta una sola vez (ladoDentro en el
+            // shader). sfn_arista_doble.txt vuelve a lo de antes.
+            static const bool s_aristaDoble = [] { FILE *f = std::fopen("sfn_arista_doble.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
+            if (st.prim.abe && !s_aristaDoble)
+                r[0] |= 1u << 14;
         }
         else if (tipo >= GS_PRIM_LINE)
         {
@@ -3657,6 +3719,14 @@ void sfnGsAvisarLibre(bool forzar)
 {
     if (GSGpuBackend *b = g_backendGpu.load(std::memory_order_acquire))
         b->OnIdle(forzar);
+}
+
+void sfnGsGpuPreparar()
+{
+    GSGpuBackend *b = g_backendGpu.load(std::memory_order_acquire);
+    GLFWwindow *w = g_ventanaGs.load(std::memory_order_acquire);
+    if (b && w)
+        b->m->preparar(w);
 }
 
 GSGpuBackend::GSGpuBackend() : m(std::make_unique<Impl>()) { g_backendGpu.store(this, std::memory_order_release); }

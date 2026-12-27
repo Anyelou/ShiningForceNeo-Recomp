@@ -918,8 +918,16 @@ namespace ps2_stubs
 
     void sqrt(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        float arg = ctx->f[12];
-        ctx->f[0] = ::sqrtf(arg);
+        // SFN 22-12: en la PS2 sqrt() es de doble precision por software: argumento en $a0 y resultado en $v0.
+        // Antes se leia $f12 y se escribia $f0: $v0 se quedaba con el argumento sin raiz y la
+        // mejora "Attack Spd" alargaba los golpes en vez de acortarlos (aviso #3 de GitHub).
+        const uint64_t bits = GPR_U64(ctx, 4);
+        double arg;
+        std::memcpy(&arg, &bits, sizeof(arg));
+        const double res = ::sqrt(arg);
+        uint64_t out;
+        std::memcpy(&out, &res, sizeof(out));
+        setReturnU64(ctx, out);
     }
 
     void sin(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

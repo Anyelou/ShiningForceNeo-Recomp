@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cfenv>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -124,8 +125,23 @@ VU1Interpreter::VU1Interpreter(Unit unit)
     reset();
 }
 
+// SFN (19-12, idea del port de Vita): esto borraba unos 70 KB en cada MSCAL (64 KB son el paquete del XGKICK) aunque el
+// interprete no se hubiera usado. Ahora solo si run() ha tocado las tuberias, y el paquete no se borra nunca (solo valen sus
+// primeros copiedBytes). Pruebas y medidas: prueba_vu1_pc\LEEME.md.
+static bool s_sfnSucio[2] = {true, true}; // el interprete ha usado las tuberias (VU0, VU1)
 void VU1Interpreter::resetScheduler()
 {
+    m_workingClip = m_state.clip;
+    m_viBranchBackupValue = 0;
+    m_viBranchBackupReg = 0;
+    m_viBranchBackupValid = false;
+    m_stopRequested = false;
+    m_pendingHaltD = false;
+    m_pendingHaltT = false;
+    bool &sfnSucio = s_sfnSucio[m_unit == Unit::VU1 ? 1 : 0];
+    if (!sfnSucio)
+        return;
+    sfnSucio = false;
     m_flagPipeline = {};
     s_sfnNextCommit[m_unit == Unit::VU1 ? 1 : 0] = 0u;
     m_fdiv = {};
@@ -134,7 +150,7 @@ void VU1Interpreter::resetScheduler()
     m_vfWritePipeline = {};
     m_viWritePipeline = {};
     m_accWritePipeline = {};
-    m_xgkick = {};
+    std::memset(reinterpret_cast<uint8_t *>(&m_xgkick) + offsetof(XgkickPipeline, sourceAddress), 0, sizeof(m_xgkick) - offsetof(XgkickPipeline, sourceAddress));
     m_vfReady = {};
     m_viReady = {};
     m_accReady = {};
@@ -143,13 +159,6 @@ void VU1Interpreter::resetScheduler()
     m_accLatestWrite = {};
     m_nextWriteSequence = 0;
     m_efuResourceReady = 0;
-    m_workingClip = m_state.clip;
-    m_viBranchBackupValue = 0;
-    m_viBranchBackupReg = 0;
-    m_viBranchBackupValid = false;
-    m_stopRequested = false;
-    m_pendingHaltD = false;
-    m_pendingHaltT = false;
 }
 
 void VU1Interpreter::reset()
@@ -1053,7 +1062,7 @@ void VU1Interpreter::startXgkick(uint32_t qwordAddress)
         return;
 
     const uint32_t sourceAddress = (qwordAddress * 16u) % m_activeVuDataSize;
-    m_xgkick = {};
+    std::memset(reinterpret_cast<uint8_t *>(&m_xgkick) + offsetof(XgkickPipeline, sourceAddress), 0, sizeof(m_xgkick) - offsetof(XgkickPipeline, sourceAddress));
     m_xgkick.active = true;
     m_xgkick.sourceAddress = sourceAddress;
     m_xgkick.cycleCredit = 1u; // XGKICK's issue cycle counts toward PATH1.
@@ -1806,6 +1815,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
 {
     m_activeVuData = vuData;
     m_activeVuDataSize = dataSize;
+    s_sfnSucio[m_unit == Unit::VU1 ? 1 : 0] = true;
     m_activeGs = &gs;
     m_activeMemory = memory;
 

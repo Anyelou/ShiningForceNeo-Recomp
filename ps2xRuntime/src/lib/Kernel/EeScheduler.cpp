@@ -1327,8 +1327,17 @@ uint32_t EeScheduler::invocationStackTop()
     {
         return existing->second;
     }
-    constexpr uint32_t kInvocationStackSize = 0x1400u; // SFN: la pila del juego esta justo debajo de 0x1FF8000; 6 bloques caben en los 32 KB superiores
-    const uint32_t top = m_runtime.reserveAsyncCallbackStack(kInvocationStackSize, 16u);
+    // SFN (25-12): estas pilas salian del final de la RAM en bloques de 0x1400, pero la pila del juego empieza en 0x1FFF000
+    // (SetupThread) y baja: la segunda le caia encima. Si el manejador corria con el juego a esa profundidad, le borraba la
+    // direccion de vuelta y el hilo principal acababa (imagen fija con el sonido en marcha). Ahora van en el MB reservado al
+    // kernel, justo debajo de los pools de State.h (0x000C0000): 24 bloques de 8 KB hasta 0x00090000.
+    constexpr uint32_t kInvocationStackSize = 0x2000u;
+    constexpr uint32_t kInvocationStackTop = 0x000C0000u;
+    constexpr uint32_t kInvocationStackCount = 24u;
+    const uint32_t used = static_cast<uint32_t>(m_invocationStackTops.size());
+    const uint32_t top = used < kInvocationStackCount
+                             ? kInvocationStackTop - used * kInvocationStackSize - 0x10u
+                             : m_runtime.reserveAsyncCallbackStack(kInvocationStackSize, 16u);
     if (top == 0u)
     {
         throw std::runtime_error("EE invocation stack space exhausted");

@@ -49,12 +49,17 @@ public:
 
 private:
     std::unique_ptr<Impl> m;
+    friend void sfnGsGpuPreparar();
 };
 
 // Hilo principal, justo despues de crear la ventana: crea el contexto de OpenGL 4.3 (ventana oculta) que usara el
 // hilo del GS. No hace nada con sfn_gs_cpu.txt.
 void sfnGsGpuCrearContexto();
 bool sfnGsGpuPedido();
+// SFN (27-12): prepara los programas de dibujo antes de que arranque el juego. La primera vez (o al cambiar de version o de
+// driver) la grafica tarda de 10 s a 1 min; hecho dentro del juego, la ventana se quedaba rosa y sin responder. Se llama
+// desde un hilo aparte, antes de que exista el hilo del GS.
+void sfnGsGpuPreparar();
 // Hilo del GS: avisa al backend en GPU (si lo hay) de que la cola esta vacia.
 void sfnGsAvisarLibre(bool forzar);
 // Resolucion interna (opcion "resolucion", 2x-4x): ultima imagen del juego (la copia final a pantalla) dibujada a esa

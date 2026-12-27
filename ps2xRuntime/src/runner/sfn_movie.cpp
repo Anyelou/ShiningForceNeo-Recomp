@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
@@ -22,6 +23,8 @@ extern "C"
 }
 
 #include "sfn_options.h" // SFN (22-11): videos HD (videos_hd/video_NN.mp4) y datos para los subtitulos
+#include <filesystem>
+#include "sfn_voices.h" // SFN (19-12): sonido japones de los videos (voices_jp/video_NN.adx)
 #include "sfn_gamedata.h" // sfnModoRelease (sfn_video_prueba.txt solo en desarrollo)
 
 extern bool (*g_sfnMovieFrameHook)(const uint8_t **px, uint32_t *w, uint32_t *h, uint64_t *seq);
@@ -63,8 +66,115 @@ namespace sfn_movie_impl
         return np;
     }
 
+    // SFN (19-12): fichero ADX suelto (la pista japonesa de un video). Lo descodifica FFmpeg (adpcm_adx), que lee la
+    // cabecera del primer paquete.
+    struct Adx
+    {
+        FILE *f = nullptr;
+        int canales = 0, hz = 0, cab = 0;
+        uint32_t muestras = 0, leidas = 0;
+        bool primero = true;
+
+        bool abrir(const char *ruta)
+        {
+            f = std::fopen(ruta, "rb");
+            uint8_t h[20] = {};
+            if (!f || std::fread(h, 1, 20, f) != 20 || h[0] != 0x80 || h[1] != 0 || h[4] != 3 || h[5] != 18 || h[6] != 4)
+            {
+                cerrar();
+                return false;
+            }
+            cab = ((h[2] << 8) | h[3]) + 4;
+            canales = h[7];
+            hz = (h[8] << 24) | (h[9] << 16) | (h[10] << 8) | h[11];
+            muestras = (static_cast<uint32_t>(h[12]) << 24) | (h[13] << 16) | (h[14] << 8) | h[15];
+            if (canales < 1 || canales > 2 || hz < 8000 || hz > 48000 || cab < 24 || cab > 4096 || muestras == 0)
+            {
+                cerrar();
+                return false;
+            }
+            // Pista cortada: mejor el sonido original entero.
+            std::fseek(f, 0, SEEK_END);
+            if (std::ftell(f) < static_cast<long>(cab + (muestras + 31u) / 32u * 18u * static_cast<uint32_t>(canales)))
+            {
+                std::cerr << "[sfn:mov] " << ruta << " esta incompleto: se usa el sonido original" << std::endl;
+                cerrar();
+                return false;
+            }
+            std::rewind(f);
+            return true;
+        }
+        void cerrar()
+        {
+            if (f) std::fclose(f);
+            f = nullptr;
+        }
+        double segundos() const { return hz > 0 ? static_cast<double>(leidas) / hz : 0.0; }
+        // Siguiente paquete: 32 bloques por canal (1024 muestras); el primero lleva delante la cabecera.
+        bool leer(AVPacket *pk)
+        {
+            if (!f || leidas >= muestras) return false;
+            const uint32_t bloques = std::min<uint32_t>(32u, (muestras - leidas + 31u) / 32u);
+            const int n = static_cast<int>(bloques) * 18 * canales + (primero ? cab : 0);
+            if (av_new_packet(pk, n) < 0) return false;
+            if (std::fread(pk->data, 1, static_cast<size_t>(n), f) != static_cast<size_t>(n))
+            {
+                av_packet_unref(pk);
+                leidas = muestras;
+                return false;
+            }
+            primero = false;
+            leidas += bloques * 32u;
+            return true;
+        }
+    };
+
+    // SFN (27-12): las pistas japonesas vienen mas bajas en el disco que las inglesas (medido en los 13 videos con EBU R128:
+    // entre 1 y 6 dB; el 16 es mono y queda 10 dB por debajo). Se suben al nivel de la inglesa. Como sus picos ya llegan al
+    // maximo, un limitador con 5 ms de anticipacion baja solo los picos, sin recortarlos.
+    float gananciaJp(int id)
+    {
+        static const struct { int id; float db; } t[] = {{2, 0.9f}, {3, 5.0f}, {4, 1.2f}, {5, 1.0f}, {6, 5.5f}, {7, 3.4f}, {8, 5.8f},
+                                                         {9, 3.5f}, {11, 3.5f}, {13, 1.9f}, {14, 2.6f}, {16, 9.9f}};
+        for (const auto &e : t)
+            if (e.id == id) return std::pow(10.0f, e.db / 20.0f);
+        return 1.0f; // el 1 ya suena mas alto que el ingles
+    }
+    struct Limitador
+    {
+        static constexpr int kV = 240; // 5 ms a 48 kHz
+        float ganancia = 1.0f, suelta = 1.0f;
+        std::vector<float> x = std::vector<float>(kV * 2, 0.0f), pide = std::vector<float>(kV, 1.0f), media = std::vector<float>(kV, 1.0f);
+        double suma = kV;
+        int p = 0;
+        void pasar(int16_t *s, int n)
+        {
+            for (int i = 0; i < n; ++i, s += 2)
+            {
+                const float a = s[0] * ganancia, b = s[1] * ganancia;
+                const float pico = std::max(std::fabs(a), std::fabs(b));
+                const float viejoA = x[p * 2], viejoB = x[p * 2 + 1]; // entro hace kV muestras
+                // La ganancia pedida es la menor de las kV + 1 ultimas muestras (con la que va a salir ahora); al volver, 150 ms.
+                const float esta = pico > kTecho ? kTecho / pico : 1.0f;
+                float m = std::min(esta, pide[p]);
+                for (float v : pide) m = std::min(m, v);
+                pide[p] = esta;
+                suelta = m < suelta ? m : suelta + (m - suelta) * (1.0f / 7200.0f);
+                suma += suelta - media[p];
+                media[p] = suelta;
+                x[p * 2] = a; x[p * 2 + 1] = b;
+                p = (p + 1) % kV;
+                const float g = static_cast<float>(suma / kV);
+                s[0] = static_cast<int16_t>(std::lround(std::clamp(viejoA * g, -32768.0f, 32767.0f)));
+                s[1] = static_cast<int16_t>(std::lround(std::clamp(viejoB * g, -32768.0f, 32767.0f)));
+            }
+        }
+        static constexpr float kTecho = 31800.0f; // -0,26 dB
+    };
+
     std::atomic<int> state{0}; // 0 parado, 1 reproduciendo, 2 terminado, 3 error
     std::atomic<bool> skip{false};
+    std::atomic<bool> sonidoJapones{false};
     std::mutex mx;
     std::vector<uint8_t> front, back;
     uint32_t fw = 0, fh = 0;
@@ -99,6 +209,7 @@ namespace sfn_movie_impl
         std::lock_guard<std::mutex> lk(mx);
         if (front.empty()) return false;
         *info = infoFront;
+        info->japones = sonidoJapones.load();
         return true;
     }
 
@@ -144,6 +255,8 @@ namespace sfn_movie_impl
         int vs = -1, as = -1;
         AVCodecContext *ac = nullptr;
         SwrContext *swr = nullptr;
+        Adx adx; // sonido japones (19-12)
+        Limitador limitador; // solo con el sonido japones (27-12)
         int frames = 0;
         if (avformat_open_input(&fc, nullptr, inf, nullptr) < 0)
         {
@@ -172,6 +285,27 @@ namespace sfn_movie_impl
             }
             if (!cc) { std::cerr << "[sfn:mov] sin decodificador de video" << std::endl; state = 3; }
             as = av_find_best_stream(fc, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+            // SFN (19-12): doblaje japones: el sonido sale de voices_jp/video_NN.adx (misma duracion; comprobado que
+            // arranca en el mismo instante que la pista del original).
+            const std::string rutaJp = cc ? sfnVocesVideo(id) : std::string();
+            if (!rutaJp.empty() && adx.abrir(rutaJp.c_str()))
+            {
+                if (const AVCodec *aj = avcodec_find_decoder(AV_CODEC_ID_ADPCM_ADX))
+                {
+                    ac = avcodec_alloc_context3(aj);
+                    ac->sample_rate = adx.hz;
+                    av_channel_layout_default(&ac->ch_layout, adx.canales);
+                    if (avcodec_open2(ac, aj, nullptr) < 0) avcodec_free_context(&ac);
+                }
+                if (ac)
+                {
+                    as = -1; // los paquetes de sonido del original no se usan
+                    sonidoJapones = true;
+                    limitador.ganancia = gananciaJp(id);
+                    std::cerr << "[sfn:mov] sonido japones: " << rutaJp << std::endl;
+                }
+                else adx.cerrar();
+            }
             const AVCodec *ad = (cc && as >= 0) ? avcodec_find_decoder(fc->streams[as]->codecpar->codec_id) : nullptr;
             if (ad)
             {
@@ -298,6 +432,8 @@ namespace sfn_movie_impl
                     std::cerr << "[sfn:mov] video " << id << " fotograma " << frames << " t=" << t << " s" << std::endl;
             };
             std::vector<int16_t> pcm;
+            // Prueba (19-12): con sfn_video_pcm.txt se guarda el sonido que se entrega (estereo de 16 bits).
+            FILE *volcado = !sfnModoRelease() && std::filesystem::exists("sfn_video_pcm.txt") ? std::fopen("video_pcm.raw", "wb") : nullptr;
             auto emitAudio = [&]()
             {
                 const int cap = swr_get_out_samples(swr, fr->nb_samples) + 32;
@@ -305,19 +441,50 @@ namespace sfn_movie_impl
                 uint8_t *outp[1] = {reinterpret_cast<uint8_t *>(pcm.data())};
                 const int got = swr_convert(swr, outp, cap, const_cast<const uint8_t **>(fr->extended_data), fr->nb_samples);
                 if (got <= 0) return;
+                if (limitador.ganancia > 1.0f) limitador.pasar(pcm.data(), got);
+                if (volcado) std::fwrite(pcm.data(), 4, static_cast<size_t>(got), volcado);
                 std::lock_guard<std::mutex> lk(amx);
                 aring.insert(aring.end(), pcm.begin(), pcm.begin() + got * 2);
             };
+            // SFN (19-12): un paquete del sonido japones; false cuando se acaba.
+            auto leerAdx = [&]() -> bool
+            {
+                if (!adx.leer(pk)) return false;
+                if (avcodec_send_packet(ac, pk) >= 0)
+                    while (avcodec_receive_frame(ac, fr) == 0) emitAudio();
+                av_packet_unref(pk);
+                return true;
+            };
             if (!hd)
             {
+                double v0 = -1.0;
+                bool finA = adx.f == nullptr;
+                while (!finA && adx.segundos() < 0.5) finA = !leerAdx();
                 while (!skip.load() && av_read_frame(fc, pk) >= 0)
                 {
+                    if (!finA && pk->stream_index == vs)
+                    {
+                        // El sonido japones va medio segundo por delante de la imagen, como si viniera intercalado.
+                        const int64_t p = pk->dts != AV_NOPTS_VALUE ? pk->dts : pk->pts;
+                        double tV = frames / fps;
+                        if (p != AV_NOPTS_VALUE)
+                        {
+                            if (v0 < 0.0) v0 = p * tb;
+                            tV = p * tb - v0;
+                        }
+                        AVPacket *video = av_packet_clone(pk);
+                        av_packet_unref(pk);
+                        while (!finA && adx.segundos() <= tV + 0.5) finA = !leerAdx();
+                        av_packet_move_ref(pk, video);
+                        av_packet_free(&video);
+                    }
                     if (pk->stream_index == vs && avcodec_send_packet(cc, pk) >= 0)
                         while (!skip.load() && avcodec_receive_frame(cc, fr) == 0) emit();
                     else if (ac && pk->stream_index == as && avcodec_send_packet(ac, pk) >= 0)
                         while (avcodec_receive_frame(ac, fr) == 0) emitAudio();
                     av_packet_unref(pk);
                 }
+                while (!skip.load() && !finA) finA = !leerAdx();
             }
             else
             {
@@ -325,11 +492,17 @@ namespace sfn_movie_impl
                 // si vinieran intercalados en uno solo (el ritmo lo sigue marcando emit con el tiempo de cada fotograma).
                 bool finV = false, finA = !ac;
                 double tV = 0.0, tA = 0.0, v0 = -1.0, a0 = -1.0;
-                const double tbA = ac ? av_q2d(fc->streams[as]->time_base) : 0.0;
+                const double tbA = (ac && as >= 0) ? av_q2d(fc->streams[as]->time_base) : 0.0;
                 while (!skip.load() && !finV)
                 {
                     if (!finA && tA <= tV + 0.5)
                     {
+                        if (adx.f)
+                        {
+                            finA = !leerAdx();
+                            tA = adx.segundos();
+                            continue;
+                        }
                         if (av_read_frame(fc, pk) < 0) { finA = true; continue; }
                         if (pk->stream_index == as)
                         {
@@ -359,6 +532,7 @@ namespace sfn_movie_impl
                     }
                     av_packet_unref(pk);
                 }
+                while (adx.f && !skip.load() && !finA) finA = !leerAdx();
                 // resto del sonido (lo que pase de la ultima imagen)
                 while (!skip.load() && !finA && av_read_frame(fc, pk) >= 0)
                 {
@@ -373,6 +547,7 @@ namespace sfn_movie_impl
                 while (avcodec_receive_frame(cc, fr) == 0) emit();
             }
             std::cerr << "[sfn:mov] video " << id << " fin: " << frames << " fotogramas" << (skip.load() ? " (saltado)" : "") << std::endl;
+            if (volcado) std::fclose(volcado);
             // deja sonar el audio que queda (maximo 2 s) antes de dar el video por terminado
             for (int i = 0; i < 200 && !skip.load(); ++i)
             {
@@ -387,6 +562,7 @@ namespace sfn_movie_impl
         if (fr) av_frame_free(&fr);
         if (swr) swr_free(&swr);
         if (ac) avcodec_free_context(&ac);
+        adx.cerrar();
         if (pk) av_packet_free(&pk);
         if (cc) avcodec_free_context(&cc);
         if (fv) avformat_close_input(&fv);
@@ -431,6 +607,7 @@ bool sfnMovieStart(int id)
     if (!ok) return false;
     g_sfnMovieFrameHook = &frameHook;
     g_sfnMovieInfoHook = &infoHook;
+    sonidoJapones = false;
     skip = false;
     {
         std::lock_guard<std::mutex> lk(mx);

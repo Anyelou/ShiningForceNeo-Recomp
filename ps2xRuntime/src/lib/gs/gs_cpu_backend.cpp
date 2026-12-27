@@ -2908,6 +2908,26 @@ static bool sfnSpriteFraccion(float a, float b, int of, float ua, float ub, int 
     return true;
 }
 
+// SFN (27-12): iconos del menu en anillo, retratos y fondos de los dialogos. El juego los dibuja en pixeles enteros con la
+// textura de centro a centro de texel (u 0,5..54,5 para 54 pixeles): en el GS el pixel X lee la textura en X, justo el
+// centro del texel. El bucle de siempre evalua en X + 0,5, medio texel de mas: al final del rectangulo asomaba el dibujo
+// vecino de la lamina (raya fina bajo el cofre y a su derecha) y en las uniones de las piezas se perdia medio texel. Se
+// quita ese medio texel solo si los dos extremos caen en ,5: las letras y las cifras (extremos enteros) no cambian. Solo
+// con texturas de paleta: las pasadas a pantalla completa siguen igual. sfn_sprite_medio.txt vuelve a lo de antes.
+static bool sfnSpriteCentros(uint32_t psm, float a, float b, float &ua, float &ub)
+{
+    static const bool viejo = [] { FILE *t = std::fopen("sfn_sprite_medio.txt", "r"); if (t) std::fclose(t); return t != nullptr; }();
+    if (viejo || (psm != 0x13u && psm != 0x14u && psm != 0x1Bu && psm != 0x24u && psm != 0x2Cu))
+        return false;
+    auto medio = [](float u) { return std::fabs(u - std::floor(u) - 0.5f) < 0.02f; };
+    if (a != std::floor(a) || b != std::floor(b) || !medio(ua) || !medio(ub) || std::fabs(ub - ua) < 0.5f)
+        return false;
+    const float d = ub > ua ? 0.5f : -0.5f;
+    ua -= d;
+    ub -= d;
+    return true;
+}
+
 void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
 {
     const GSDrawState &state = batch.state;
@@ -2985,6 +3005,8 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
             v1f = (v1.t / q1) * static_cast<float>(texH);
             if (sfnFx) { u0f = sfnU0; u1f = sfnU1; }
             if (sfnFy) { v0f = sfnV0; v1f = sfnV1; }
+            sfnSpriteCentros(tex.psm, v0.x, v1.x, u0f, u1f);
+            sfnSpriteCentros(tex.psm, v0.y, v1.y, v0f, v1f);
         }
 
         float spriteW = static_cast<float>(spanX);

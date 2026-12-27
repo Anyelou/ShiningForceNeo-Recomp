@@ -7,9 +7,24 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <utility>
 #include "sfn_options.h"
 #include "sfn_controller.h"
+#if defined(_WIN32)
+#include "sfn_mando_generico.h"
+// De GLFW, que va dentro de raylib (raylib no trae glfw3.h a la vista).
+extern "C"
+{
+    int glfwJoystickPresent(int jid);
+    int glfwJoystickIsGamepad(int jid);
+    const char *glfwGetJoystickGUID(int jid);
+    const float *glfwGetJoystickAxes(int jid, int *count);
+    const unsigned char *glfwGetJoystickButtons(int jid, int *count);
+    const unsigned char *glfwGetJoystickHats(int jid, int *count);
+    int glfwUpdateGamepadMappings(const char *string);
+}
+#endif
 
 namespace
 {
@@ -280,8 +295,56 @@ namespace
     std::atomic<bool> g_sfnBloquearPulsado{false};
 }
 
+#if defined(_WIN32)
+namespace
+{
+    // SFN (22-12): da botones a los mandos conectados que GLFW no conoce (sfn_mando_generico.h). Espera a que el mando
+    // mande su primer dato (algo distinto de cero): antes de eso no se sabe que ejes son gatillos.
+    void repartirDesconocidos()
+    {
+        static std::string s_hecho[kMandos];
+        for (int g = 0; g < kMandos; ++g)
+        {
+            if (!glfwJoystickPresent(g))
+            {
+                s_hecho[g].clear();
+                continue;
+            }
+            if (glfwJoystickIsGamepad(g))
+                continue;
+            const char *guid = glfwGetJoystickGUID(g);
+            if (!guid || s_hecho[g] == guid)
+                continue;
+            int nEjes = 0, nBotones = 0, nCrucetas = 0;
+            const float *ejes = glfwGetJoystickAxes(g, &nEjes);
+            const unsigned char *botones = glfwGetJoystickButtons(g, &nBotones);
+            glfwGetJoystickHats(g, &nCrucetas);
+            if (!ejes || !botones)
+                continue;
+            bool vivo = false;
+            for (int e = 0; e < nEjes; ++e)
+                vivo = vivo || ejes[e] > 0.001f || ejes[e] < -0.001f;
+            for (int b = 0; b < nBotones; ++b)
+                vivo = vivo || botones[b] != 0;
+            if (!vivo)
+                continue;
+            s_hecho[g] = guid;
+            const std::string linea = sfnMandoGenerico(guid, ejes, nEjes, nBotones - 4 * nCrucetas, nCrucetas);
+            if (!linea.empty())
+                glfwUpdateGamepadMappings(linea.c_str());
+            std::fprintf(stderr, "[sfn:mandos] \"%s\" no esta en la lista (%d ejes, %d botones, %d crucetas): %s -> %s\n",
+                         GetGamepadName(g), nEjes, nBotones - 4 * nCrucetas, nCrucetas,
+                         linea.empty() ? "sin reparto" : linea.c_str(), glfwJoystickIsGamepad(g) ? "vale" : "no vale");
+        }
+    }
+}
+#endif
+
 void sfnPadMuestrearVentana()
 {
+#if defined(_WIN32)
+    repartirDesconocidos();
+#endif
     uint32_t m = 0u;
     {
         // SFN diagnostico (7-11): que mandos ve el port (cada 10 s) y que teclas llegan (las 300 primeras). Si el mando

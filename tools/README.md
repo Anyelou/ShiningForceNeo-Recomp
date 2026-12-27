@@ -11,14 +11,16 @@ goes to `tools\work\upgrade.log`). Every step can be run again: finished work is
 | Step | What it does | Needs |
 |---|---|---|
 | `tools` | Downloads the upscalers into `tools\bin` (about 300 MB, see below) | Internet |
-| `textures` | `game\DIRIMAGE.DAT` → `tools\work\textures` → `textures_hd\` (quick: menus, lettering, portraits; full: all 8,494 textures) | step `tools`, a Vulkan graphics card |
+| `textures` | `game\DIRIMAGE.DAT` → `tools\work\textures` → `textures_hd\` (quick: menus, lettering, portraits, and dialogue backgrounds if there was a full pack; full: all 8,494 textures) | step `tools`, a Vulkan graphics card |
 | `videos` | `game\SFBGM.AFS` → `tools\work\videos` → `videos_hd\video_NN.mp4` (1080p) | step `tools`, a Vulkan graphics card |
 | `subtitles` | `tools\subtitles\<en\|es>` → `videos_hd\subtitles\` | — |
+| `voices` | your own copy of the **Japanese version** (ISO image or folder) → `voices_jp\`: voices, sound of the videos and battle shouts | your Japanese disc |
 
 By hand, from the game folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\upgrade.ps1 -Step textures -Mode full -Language en
+powershell -ExecutionPolicy Bypass -File tools\upgrade.ps1 -Step voices -Source "D:\your Japanese copy.iso"
 ```
 
 ## Downloaded programs (step `tools`)
@@ -40,5 +42,8 @@ Files are checked against their SHA-256 when the version is fixed (all except th
   `detail.ps1`, `upscale.ps1`.
 - `videos\` — `extract_videos.ps1` and `upscale_videos.ps1` (Real-ESRGAN + the graphics card's HEVC encoder, or
   libx265).
+- `voices\` — `extract_voices.ps1` and `VoicePack.cs` (format of `voices_jp\`). Both versions name every voice, so
+  they are matched by name. The voices that only exist in English play as silence, and anything that is missing or does
+  not match stays in English. The Japanese copy is only read.
 - `subtitles\` — the port's own subtitle files.
 - `bin\`, `work\` — created on your PC (downloads and intermediate files). `work\` can be deleted when you are done.

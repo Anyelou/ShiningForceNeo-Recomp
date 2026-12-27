@@ -199,8 +199,24 @@ namespace
         float x0, y0, x1, y1;
         SfnAncla ancla;
         std::chrono::steady_clock::time_point visto;
+        bool alta = false; // 22-12: columna de 5 o mas habilidades (ver sfnColumnaAlta): solo vale para piezas pequenas
     };
     std::vector<SfnRastroLateral> s_rastrosLaterales;
+
+    // SFN (22-12, aviso #2 de GitHub): con 5 o mas habilidades (bastones con muchos hechizos) la columna pasa del 35 % de
+    // alto, sfnAnclaLateral la daba por centrada y los iconos se partian entre el borde y el centro. Un grupo estrecho,
+    // pegado a un borde, que baja hasta la zona de las habilidades, es la columna. sfn_columna_alta_off.txt: como antes.
+    SfnAncla sfnColumnaAlta(float x0, float y0, float x1, float y1, float ancho, float alto)
+    {
+        static const bool s_off = [] { FILE *f = std::fopen("sfn_columna_alta_off.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
+        if (s_off || y0 >= alto * 0.35f || y1 < alto * 0.7f || x1 - x0 > ancho * 0.45f)
+            return SfnAncla::Centro;
+        if (x0 <= ancho * 0.1f)
+            return SfnAncla::Izquierda;
+        if (x1 >= ancho * 0.9f)
+            return SfnAncla::Derecha;
+        return SfnAncla::Centro;
+    }
 
     void sfnGuardarRastrosLaterales(float ancho, float alto)
     {
@@ -230,7 +246,8 @@ namespace
                                  s_rastrosLaterales.end());
         for (const SfnGrupoHud &g : u)
         {
-            const SfnAncla a = sfnAnclaLateral(g.x0, g.y0, g.x1, g.y1, ancho, alto, 0.45f);
+            SfnAncla a = sfnAnclaLateral(g.x0, g.y0, g.x1, g.y1, ancho, alto, 0.45f);
+            const bool alta = a == SfnAncla::Centro && (a = sfnColumnaAlta(g.x0, g.y0, g.x1, g.y1, ancho, alto)) != SfnAncla::Centro;
             if (a == SfnAncla::Centro)
                 continue;
             s_rastrosLaterales.erase(std::remove_if(s_rastrosLaterales.begin(), s_rastrosLaterales.end(),
@@ -238,7 +255,7 @@ namespace
                                                     { return r.x0 <= g.x1 && r.x1 >= g.x0 && r.y0 <= g.y1 && r.y1 >= g.y0; }),
                                      s_rastrosLaterales.end());
             if (s_rastrosLaterales.size() < 32u)
-                s_rastrosLaterales.push_back(SfnRastroLateral{g.x0, g.y0, g.x1, g.y1, a, ahora});
+                s_rastrosLaterales.push_back(SfnRastroLateral{g.x0, g.y0, g.x1, g.y1, a, ahora, alta});
         }
     }
 
@@ -317,13 +334,30 @@ static void sfnCorregirInterfaz(GSPrimitiveBatch &b)
     const bool zte = ((c.test >> 16) & 1u) != 0u;
     const uint32_t ztst = static_cast<uint32_t>((c.test >> 17) & 3u);
     const bool siempre = !zte || ztst == 1u;
-    bool zMax = true, zCero = true;
+    bool zMax = true, zCero = true, mapaGrande = true;
     for (uint32_t i = 0; i < b.vertexCount && i < 3u; ++i)
     {
         if (b.vertices[i].z < 983040.0) // 0xF0000
             zMax = false;
         if (b.vertices[i].z != 0.0)
             zCero = false;
+        if (b.vertices[i].z <= 1048575.0 || b.vertices[i].z >= 16777200.0)
+            mapaGrande = false;
+    }
+    // SFN (27-12): el mapa grande (malla del suelo y niebla marron) sale de la camara, que el parche ya ensancha, pero su Z
+    // es ~6,8 millones, por encima de la de los menus (0xFFFFC-0xFFFFF): se tomaba por interfaz, cada triangulo se movia por
+    // su cuenta (mapa a trozos) y sus grupos arrastraban al titulo, los botones y el cursor. No se toca.
+    // sfn_mapa_grande_off.txt: como antes. Medido con sfn_listado_prims.txt (notas_gs.md, 35).
+    static const bool s_mapaOff = [] { FILE *f = std::fopen("sfn_mapa_grande_off.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
+    // Fases de los iconos: 0 no hay mapa; 1 recien dibujada la malla (la cara del personaje); 2 botones, titulo y brujula;
+    // 3 desde el cursor, que cierra el fotograma, hasta la malla del siguiente (flechas y rombos, que van antes que ella).
+    static int s_faseMapa = 0;
+    static uint32_t s_laminaIconos = 0u; // tbp + 1 de la lamina de los iconos en esta fase
+    if (mapaGrande && !s_mapaOff)
+    {
+        s_faseMapa = 1;
+        s_laminaIconos = 0u;
+        return;
     }
     const float ofx = static_cast<float>(c.xyoffset.ofx >> 4), ofy = static_cast<float>(c.xyoffset.ofy >> 4);
     // Tamano de la pantalla: el del recorte cuando ocupa todo el ancho del buffer. Las barras de vida y PM se rellenan
@@ -400,6 +434,8 @@ static void sfnCorregirInterfaz(GSPrimitiveBatch &b)
             s_aroUsado = s_aroConstruyendo;
             s_aroConstruyendo.valida = false;
         }
+        if (s_faseMapa == 2)
+            s_faseMapa = 0;
         sfnGuardarRastrosLaterales(anchoP, altoP);
         s_gruposHud.clear();
         if (!s_barrasConstruyendo.empty())
@@ -438,6 +474,51 @@ static void sfnCorregirInterfaz(GSPrimitiveBatch &b)
     }
     if (!zMax && !(siempre && zCero) && !proyectado)
         return; // escena 3D y efectos
+
+    // SFN (27-12): iconos sobre el mapa grande, con la Z de los menus y todos de la misma lamina. Orden del juego: flechas
+    // y rombos, malla, cara del personaje, botones, rotulo, titulo, brujula (misma lamina, pero fija) y cursor (24x24,
+    // siempre en el centro). Su sitio sale de la camara ya ensanchada: cada uno se estrecha respecto a su propio centro
+    // (rectangulo: su mitad; pareja de triangulos: la mitad del lado mas largo, que es la diagonal del cuadrado) y no abre
+    // grupo, para no arrastrar a los botones ni al titulo.
+    if (s_faseMapa != 0 && zMax && b.state.prim.tme)
+    {
+        const bool rect = b.state.prim.type == GS_PRIM_SPRITE;
+        const uint32_t lamina = c.tex0.tbp0 + 1u;
+        if (s_faseMapa == 1 && s_laminaIconos == 0u && x1 - x0 <= 40.0f && y1 - y0 <= 40.0f)
+            s_laminaIconos = lamina;
+        if (s_faseMapa == 1 && lamina != s_laminaIconos)
+            s_faseMapa = 2;
+        else if (s_faseMapa == 3 && lamina != s_laminaIconos)
+            s_faseMapa = 0; // se ha cerrado el mapa
+        if (s_faseMapa == 2 && rect && std::fabs(x1 - x0 - 24.0f) <= 1.0f && std::fabs(y1 - y0 - 24.0f) <= 1.0f &&
+            std::fabs((x0 + x1) * 0.5f - (izq + der) * 0.5f) <= 1.0f && std::fabs((y0 + y1) * 0.5f - altoP * 0.47f) <= altoP * 0.05f)
+        {
+            s_faseMapa = 3;
+            s_laminaIconos = lamina;
+        }
+        if ((s_faseMapa == 1 || s_faseMapa == 3) && lamina == s_laminaIconos && b.vertexCount >= (rect ? 2u : 3u))
+        {
+            const uint32_t n = rect ? 2u : 3u;
+            float mejor = -1.0f, cx = 0.0f;
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                const GSVertex &p = b.vertices[i], &q = b.vertices[(i + 1u) % n];
+                const float d = (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y);
+                if (d > mejor)
+                {
+                    mejor = d;
+                    cx = (p.x + q.x) * 0.5f;
+                }
+            }
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                b.vertices[i].x = cx + (b.vertices[i].x - cx) * s_kHud;
+                if (rect) // en pixeles enteros, como los demas rectangulos
+                    b.vertices[i].x = std::round(b.vertices[i].x);
+            }
+            return;
+        }
+    }
 
     // SFN (2-12): barras de vida de los enemigos en 21:9 (ver s_barrasUsadas). sfn_barras_enemigos_off.txt: como el HUD.
     static const bool s_barrasOff = [] { FILE *f = std::fopen("sfn_barras_enemigos_off.txt", "r"); if (f) std::fclose(f); return f != nullptr; }();
@@ -598,8 +679,11 @@ static void sfnCorregirInterfaz(GSPrimitiveBatch &b)
             if (ancla == SfnAncla::Centro && sx1 - sx0 <= anchoP * 0.45f)
             {
                 const auto ahora = std::chrono::steady_clock::now();
+                // Los huecos (~56x58) y el rotulo; las franjas de los retratos (~78x100) no.
+                const float wP = sx1 - sx0, hP = y1 - y0;
+                const bool pequena = (wP <= anchoP * 0.15f && hP <= altoP * 0.2f) || hP <= altoP * 0.1f;
                 for (const SfnRastroLateral &r : s_rastrosLaterales)
-                    if (ahora - r.visto <= std::chrono::milliseconds(250) && sx0 <= r.x1 + kHolgura && sx1 >= r.x0 - kHolgura &&
+                    if (ahora - r.visto <= std::chrono::milliseconds(250) && (!r.alta || pequena) && sx0 <= r.x1 + kHolgura && sx1 >= r.x0 - kHolgura &&
                         y0 <= r.y1 + kHolgura && y1 >= r.y0 - kHolgura)
                     {
                         ancla = r.ancla;
@@ -656,8 +740,8 @@ static void sfnCorregirInterfaz(GSPrimitiveBatch &b)
                          anchoP, altoP, izq, static_cast<int>(ancla), grupo ? 1 : 0, static_cast<int>(c.scissor.x0), static_cast<int>(c.scissor.x1),
                          static_cast<int>(b.state.prim.type), c.frame.fbp);
         if (s_diag && s_n < 3000u && (s_desde >= 1000 ? g_sfnLecturaMando.load(std::memory_order_relaxed) >= static_cast<uint32_t>(s_desde) : std::chrono::steady_clock::now() - s_t0 > std::chrono::seconds(s_desde)) && ++s_n)
-            std::fprintf(stderr, "[sfn:ancla] (%.0f,%.0f)-(%.0f,%.0f) pantalla=%.0fx%.0f izq=%.0f ancla=%d grupo=%d\n", sx0, y0, sx1, y1,
-                         anchoP, altoP, izq, static_cast<int>(ancla), grupo ? 1 : 0);
+            std::fprintf(stderr, "[sfn:ancla] (%.0f,%.0f)-(%.0f,%.0f) pantalla=%.0fx%.0f izq=%.0f ancla=%d grupo=%d z=%.0f ztst=%u tbp=%x tipo=%u\n", sx0, y0, sx1, y1,
+                         anchoP, altoP, izq, static_cast<int>(ancla), grupo ? 1 : 0, b.vertices[0].z, ztst, static_cast<unsigned>(c.tex0.tbp0), static_cast<unsigned>(b.state.prim.type));
     }
     // SFN (20-11): los rectangulos se dejan en pixeles enteros. Con decimales (p. ej. 254,5) el GS en GPU muestrea la
     // textura en la rejilla del pixel original y, a resolucion interna, las submuestras del borde izquierdo caen antes del

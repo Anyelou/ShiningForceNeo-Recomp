@@ -148,6 +148,9 @@ namespace ps2x::iop::detail
         const uint32_t off = (address - kBase) & 0x7FEu;
         if (off >= 0x760u)
         {
+            // SFN diagnostico (22-12): volumen del eco (EVOL) que pide el juego; sin el, la reverberacion no se oiria.
+            if (static uint32_t n = 0; SFN_DIAG && (((off - 0x760u) % 0x28u) == 4u || ((off - 0x760u) % 0x28u) == 6u) && n < 40u)
+                ++n, std::fprintf(stderr, "[sfn:eco] EVOL 0x%x = %04x\n", off, value);
             m_shared[(off - 0x760u) / 2u] = value;
             return;
         }

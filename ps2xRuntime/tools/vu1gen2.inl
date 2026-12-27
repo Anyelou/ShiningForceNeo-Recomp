@@ -11,6 +11,8 @@
 //
 // Lo que no se traduce aqui (pares reservados, saltos a destinos desconocidos con cosas pendientes, demasiados
 // estados) sale al Ctx con el estado exacto (materializar2) y sigue el primer traductor.
+#include "vu1_lotes_patrones.inl"
+
 namespace gen2
 {
     using vu1rec::Use;
@@ -109,7 +111,7 @@ namespace gen2
     struct Stats
     {
         int nodos = 0, entradas = 0, salViejo = 0, salCambio = 0, salFin = 0, jrConst = 0, jrDin = 0, jrDinAsentado = 0,
-            topes = 0, divisiones = 0, ensanches = 0;
+            topes = 0, divisiones = 0, ensanches = 0, lotes = 0, lotesFin = 0;
     };
 
     // Registros "limpios": carriles que seguro no tienen exponente 255 (los escribe la FMAC, ITOF, MAX/MIN, ABS...).
@@ -169,6 +171,19 @@ namespace gen2
         std::vector<uint8_t> qAntes, qDespues, esEntrada;
         std::vector<Limp> limpioIn;
         bool huboQ = false;
+        // SFN (20-12): lotes nativos (src/lib/vu/ps2_vu1_lotes.h). Nodo en el que empieza una vuelta -> lote, costes y destinos.
+        struct LoteN
+        {
+            int num = 0;
+            int ini[2] = {0, 0}, ciclos[2] = {0, 0}, dest[2] = {-1, -1}; // [0] camino corto, [1] con el vertice marcado
+            int cFin[2] = {0, 0}, fin[2] = {-1, -1};                     // la ultima vuelta: ciclos y nodo al salir del bucle
+            bool hayFin = false;
+        };
+        std::vector<int> costo; // ciclos de cada nodo (espera + 1)
+        std::map<int, LoteN> loteNodo;
+        int loteEn(uint32_t k, uint32_t &pares, uint32_t &aparte) const;
+        bool loteCaminos(int id, uint32_t pares, uint32_t aparte, int ciclos[2], int dest[2], int cFin[2], int fin[2]) const;
+        void buscarLotes();
 
         Gen(const std::vector<Pair> &p, const std::vector<bool> &l) : P(p), live(l) {}
 
@@ -189,6 +204,7 @@ namespace gen2
             qAntes.clear();
             qDespues.clear();
             esEntrada.clear();
+            costo.clear();
             cur = -1;
         }
 
@@ -342,6 +358,7 @@ namespace gen2
             qAntes.push_back(0);
             qDespues.push_back(0);
             esEntrada.push_back(0);
+            costo.push_back(1);
             ++porPc[k];
             pendientes.push_back(id);
             return id;
@@ -544,6 +561,36 @@ namespace gen2
                 return;
             }
         }
+        if (segunda && loteNodo.count(id))
+        {
+            const LoteN &l = loteNodo[id];
+            const int mayor = std::max({l.ciclos[0], l.ciclos[1], l.ini[0], l.ini[1], l.cFin[0], l.cFin[1]});
+            // Sin salida directa (hayFin) se deja siempre la ultima vuelta al codigo traducido: tope = vueltas que faltan - 1.
+            o << "    if (g_vuLotes && R.vi[2] > 1 && cyc <= limit)\n    {\n        uint64_t adc_ = 0, tope_ = (limit - cyc) / " << mayor << "u;\n";
+            if (!l.hayFin)
+                o << "        if (tope_ >= static_cast<uint64_t>(R.vi[2])) tope_ = static_cast<uint64_t>(R.vi[2]) - 1u;\n";
+            o << "        bool fin_ = false;\n        uint32_t fq_[2];\n        const uint32_t n_ = lote<" << l.num << ">(R, c, mem, cyc, tope_, adc_, fin_, fq_);\n        if (n_ != 0u)\n        {\n            cyc += "
+              << l.ciclos[0] << "u * n_ + " << l.ciclos[1] - l.ciclos[0] << " * std::popcount(adc_)";
+            if (l.ini[0] != l.ciclos[0] || l.ini[1] != l.ciclos[1])
+                o << " + ((adc_ & 1u) != 0u ? " << l.ini[1] - l.ciclos[1] << " : " << l.ini[0] - l.ciclos[0] << ")";
+            o << ";\n            const bool marca_ = ((adc_ >> (n_ - 1u)) & 1u) != 0u;\n";
+            if (l.hayFin)
+            {
+                o << "            if (fin_)\n            {\n";
+                if (l.cFin[0] != l.ciclos[0] || l.cFin[1] != l.ciclos[1])
+                    o << "                cyc += marca_ ? " << l.cFin[1] - l.ciclos[1] << " : " << l.cFin[0] - l.ciclos[0] << ";\n";
+                for (int i = 0; i < nSt[l.fin[0]].nfl; ++i)
+                    o << "                fq" << int(nSt[l.fin[0]].fl[i].slot) << " = fq_[" << i << "];\n";
+                if (l.fin[0] != l.fin[1])
+                    o << "                if (marca_) goto N" << l.fin[1] << ";\n";
+                o << "                goto N" << l.fin[0] << ";\n            }\n";
+            }
+            if (l.dest[0] != l.dest[1])
+                o << "            if (marca_) goto N" << l.dest[1] << ";\n";
+            o << "            (void)marca_;\n            goto N" << l.dest[0] << ";\n        }\n    }\n";
+            ++st.lotes;
+            st.lotesFin += l.hayFin ? 1 : 0;
+        }
         const Use uu = vu1rec::upperUse(p.upper);
         const Use lu = p.iBit ? Use{} : vu1rec::lowerUse(p.lower);
 
@@ -574,6 +621,7 @@ namespace gen2
                 S = std::max<int>(S, s.efuRes);
             if (lu.waitP)
                 S = std::max<int>({S, int(s.efu[0]), int(s.efu[1])});
+            costo[id] = S + 1;
             if (S > 0)
             {
                 o << "    cyc += " << S << "u;\n";
@@ -883,6 +931,117 @@ namespace gen2
         o << "    " << ir(k1, s, false) << "\n";
     }
 
+    // Numero del lote cuyo bucle empieza en k (0 = ninguno). El camino del vertice marcado sale del bucle, hace
+    // "ior vi14, vi13, vi14 / b / isw.w vi14, 2(vi4)" en otro sitio (aparte) y vuelve: tambien se comprueba.
+    int Gen::loteEn(uint32_t k, uint32_t &pares, uint32_t &aparte) const
+    {
+        for (const auto &l : kLotes)
+        {
+            if (k + l.pares > kPairs)
+                continue;
+            uint64_t h = 0xcbf29ce484222325ull;
+            for (uint32_t j = 0; j < l.pares; ++j)
+                for (const uint32_t x : {P[k + j].lower, P[k + j].upper})
+                    for (int b = 0; b < 32; b += 8)
+                        h = (h ^ ((x >> b) & 0xFFu)) * 0x100000001b3ull;
+            if (h != l.huella)
+                continue;
+            const uint32_t t = targetOf(P[k + l.salto], k + l.salto);
+            if (t + 3u > kPairs || P[t].lower != l.ior || P[t].upper != l.nop || !P[t + 1u].branch || (P[t + 1u].lower >> 25) != 0x20u ||
+                P[t + 1u].upper != l.nop || targetOf(P[t + 1u], t + 1u) != k + l.vuelta || P[t + 2u].lower != l.isw || P[t + 2u].upper != l.nop)
+                continue;
+            pares = l.pares;
+            aparte = t;
+            return l.num;
+        }
+        return 0;
+    }
+    // Los dos caminos de una vuelta desde el nodo id: ciclos y nodo al que llegan. false si alguno depende de algo mas.
+    bool Gen::loteCaminos(int id, uint32_t pares, uint32_t aparte, int ciclos[2], int dest[2], int cFin[2], int fin[2]) const
+    {
+        const uint32_t k0 = nK[id];
+        dest[0] = dest[1] = fin[0] = fin[1] = -1;
+        bool bien = true;
+        std::vector<std::tuple<int, int, int, int>> pila{{id, 0, 0, 0}}; // nodo, ciclos, pares, camino
+        while (!pila.empty() && bien)
+        {
+            auto [n, c, np, cam] = pila.back();
+            pila.pop_back();
+            c += costo[n];
+            if (++np > 200)
+                return false;
+            for (const int x : succ[n])
+            {
+                const uint32_t kx = nK[x];
+                if (kx == k0)
+                {
+                    if (nSt[x].ctl != 0 || nSt[x].post != 0 || (dest[cam] >= 0 && (dest[cam] != x || ciclos[cam] != c)))
+                        bien = false;
+                    dest[cam] = x;
+                    ciclos[cam] = c;
+                }
+                else if (kx == k0 + pares)
+                {
+                    if (nSt[x].ctl != 0 || nSt[x].post != 0 || (fin[cam] >= 0 && (fin[cam] != x || cFin[cam] != c)))
+                        bien = false;
+                    fin[cam] = x;
+                    cFin[cam] = c;
+                }
+                else if ((kx > k0 && kx < k0 + pares) || (kx >= aparte && kx < aparte + 3u))
+                    pila.emplace_back(x, c, np, cam | (kx == aparte ? 1 : 0));
+            }
+        }
+        return bien && dest[0] >= 0 && dest[1] >= 0;
+    }
+    void Gen::buscarLotes()
+    {
+        loteNodo.clear();
+        for (size_t i = 0; i < nSt.size(); ++i)
+        {
+            uint32_t pares = 0, aparte = 0;
+            const int id = static_cast<int>(i), num = nSt[i].ctl == 0 && nSt[i].post == 0 ? loteEn(nK[i], pares, aparte) : 0;
+            if (num == 0)
+                continue;
+            LoteN l;
+            l.num = num;
+            int cf0[2], f0[2];
+            bool bien = loteCaminos(id, pares, aparte, l.ini, l.dest, cf0, f0);
+            for (int a = 0; a < 2 && bien; ++a)
+            {
+                // El nodo al que se llega tiene que repetir: mismos destinos y mismos ciclos, sin divisiones a medias.
+                int c[2] = {0, 0}, d[2] = {-1, -1};
+                const St &s = nSt[l.dest[a]];
+                int cf[2] = {0, 0}, f[2] = {-1, -1};
+                bien = loteCaminos(l.dest[a], pares, aparte, c, d, cf, f) && d[0] == l.dest[0] && d[1] == l.dest[1] && s.fdiv == 0 &&
+                       s.efu[0] == 0 && s.efu[1] == 0;
+                for (int i = 0; i < s.nfl; ++i)
+                    bien = bien && s.fl[i].kind <= 1; // solo MAC/STATUS de la vuelta anterior: se pisan antes de leerse
+                if (a == 1 && (c[0] != l.ciclos[0] || c[1] != l.ciclos[1]))
+                    bien = false;
+                // Salida del bucle: sin nada a medias salvo las dos banderas del lote 2 (las da la funcion).
+                bool sirve = f[0] >= 0 && f[1] >= 0 && (a == 0 || (l.hayFin && f[0] == l.fin[0] && f[1] == l.fin[1] && cf[0] == l.cFin[0] && cf[1] == l.cFin[1]));
+                for (int e = 0; e < 2 && sirve; ++e)
+                {
+                    const St &t = nSt[f[e]];
+                    sirve = t.fdiv == 0 && t.efu[0] == 0 && t.efu[1] == 0 && t.nfl == (num == 2 ? 2 : 0);
+                    for (int i = 0; i < t.nfl; ++i)
+                        sirve = sirve && t.fl[i].kind <= 1 && t.fl[i].slot == nSt[f[0]].fl[i].slot;
+                }
+                l.hayFin = sirve;
+                for (int e = 0; e < 2; ++e)
+                {
+                    l.ciclos[e] = c[e];
+                    l.fin[e] = f[e];
+                    l.cFin[e] = cf[e];
+                }
+            }
+            if (bien)
+                loteNodo[id] = l;
+            else
+                std::printf("  lote %d en 0x%x: tiempos no estables, no se pone (nodo %d: %d y %d ciclos, a %d y %d; fdiv %d banderas %d)\n", num, pcOf(nK[i]), id, l.ini[0], l.ini[1], l.dest[0], l.dest[1], l.dest[0] >= 0 ? nSt[l.dest[0]].fdiv : -1, l.dest[0] >= 0 ? nSt[l.dest[0]].nfl : -1);
+        }
+    }
+
     bool Gen::generar(const std::string &path)
     {
         // VI seguidos como constantes: los que leen JR/JALR
@@ -914,6 +1073,7 @@ namespace gen2
             {
                 nodos1 = nSt.size();
                 limpios();
+                buscarLotes();
             }
             else if (nSt.size() != nodos1)
             {
@@ -924,7 +1084,7 @@ namespace gen2
 
         std::ostringstream o;
         o << "// Generado por tools/vu1gen (segundo traductor) a partir de vu1code_" << std::hex << hash << std::dec << ".bin. No editar.\n";
-        o << "#include \"../ps2_vu1_rec2.h\"\n\nnamespace vu1rec\n{\n";
+        o << "#include \"../" << (loteNodo.empty() ? "ps2_vu1_rec2.h" : "ps2_vu1_lotes.h") << "\"\n\nnamespace vu1rec\n{\n";
         o << "static const Est2 kEst[] = {\n";
         for (const St &e : ests)
         {
@@ -982,9 +1142,9 @@ namespace gen2
         for (int n : porPc)
             maxPc = std::max(maxPc, n);
         std::printf("  rec2: %d nodos (max %d por par), %d estados de salida, salidas: viejo %d cambio %d fin %d; JR: %d constantes, %d dinamicos (%d asentados); "
-                    "esperas XGKICK %d, topes %d, ensanches %d\n",
+                    "esperas XGKICK %d, topes %d, ensanches %d, lotes %d (%d enteros)\n",
                     st.nodos, maxPc, static_cast<int>(ests.size()), st.salViejo, st.salCambio, st.salFin, st.jrConst, st.jrDin, st.jrDinAsentado,
-                    st.divisiones, st.topes, st.ensanches);
+                    st.divisiones, st.topes, st.ensanches, st.lotes, st.lotesFin);
         return true;
     }
 }

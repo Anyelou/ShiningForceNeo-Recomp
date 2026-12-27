@@ -166,6 +166,25 @@ namespace
             };
             if (!pushSuccessors(k, 0, -1))
                 isLive = true;
+            // SFN (20-12): arreglo traido del port de Fate. Si k es el hueco de retardo de una rama (o del bit E), despues de el se sigue en el destino
+            // de la rama, no en k+1. Antes solo se seguia k+1, y una escritura en ese camino falso hacia creer que la
+            // bandera de k no tenia lector (en Fate salian triangulos negros en el suelo). Se anaden los destinos; seguir tambien k+1 es conservador.
+            {
+                const uint32_t pb = (k + kPairs - 1u) % kPairs;
+                const Pair &b = P[pb];
+                if (!isBad(P, pb) && !b.reserved && !b.dtBit)
+                {
+                    if (b.eBit)
+                        stack.emplace_back(0xFFFFFFFFu, 1, -1);
+                    else if (b.branch)
+                    {
+                        if (b.dynBranch)
+                            stack.emplace_back(0xFFFFFFFEu, 1, -1);
+                        else
+                            stack.emplace_back(targetOf(b, pb), 1, -1);
+                    }
+                }
+            }
             while (!stack.empty() && !isLive)
             {
                 auto [node, step, s1] = stack.back();

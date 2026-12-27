@@ -35,6 +35,7 @@ game_data.ini
 datos_juego.ini
 textures_hd/
 videos_hd/
+voices_jp/
 tools/bin/
 tools/work/
 imgui.ini

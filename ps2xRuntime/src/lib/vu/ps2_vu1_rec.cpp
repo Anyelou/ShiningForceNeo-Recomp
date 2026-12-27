@@ -1,6 +1,6 @@
 // SFN: soporte en tiempo de ejecucion de los microprogramas del VU1 traducidos a C++ (ver ps2_vu1_rec.h).
 #include "ps2_vu1_rec.h"
-#include "ps2_vu1_rec2.h"
+#include "ps2_vu1_lotes.h"
 #ifndef VU1REC_BANCO // SFN: el banco de pruebas (tools/vu1banco) compila solo el nucleo, sin el resto del runtime
 #include "runtime/gs/ps2_gif_arbiter.h"
 #include "runtime/gs/gs_frontend.h"
@@ -21,6 +21,7 @@ static uint64_t g_sfnTGif = 0;
 static const bool g_sfnTiempos = false;
 #else
 extern uint64_t g_sfnTGif; // SFN diagnostico (ps2_runtime.cpp)
+void sfnVu1GuardarImagen(const uint8_t *code); // ps2_runtime.cpp
 extern const bool g_sfnTiempos; // ps2_runtime.cpp (sfn_tiempos.txt)
 #endif
 uint64_t g_sfnExactN = 0; // SFN diagnostico: calculos FMAC exactos (camino lento)
@@ -575,6 +576,10 @@ namespace
             for (uint32_t i = 0; i < vu1rec::kProgramCount && exacta < 0; ++i)
                 if (vu1rec::kPrograms[i].fn && std::memcmp(code, vu1rec::kPrograms[i].image, 0x4000u) == 0)
                     exacta = static_cast<int>(i);
+#ifndef VU1REC_BANCO
+            if (exacta < 0)
+                sfnVu1GuardarImagen(code);
+#endif
             bool any = false;
             for (uint32_t i = 0; i < vu1rec::kProgramCount; ++i)
                 any = any || ok[i][0];
@@ -702,6 +707,16 @@ bool VU1Interpreter::runRecompiled(uint8_t *vuCode, uint8_t *vuData, uint32_t da
         }
     }
 
+    // SFN (20-12, sfn_vu1lotes_ab.txt): sortea en cada programa si se usan los lotes nativos y suma el tiempo de cada grupo.
+    static const bool s_lotesAb = fileFlag("sfn_vu1lotes_ab.txt");
+    uint64_t abTsc = 0;
+    if (s_lotesAb)
+    {
+        static uint32_t s_azar = 0x12345678u;
+        s_azar ^= s_azar << 13; s_azar ^= s_azar >> 17; s_azar ^= s_azar << 5;
+        vu1rec::g_vuLotes = (s_azar & 0x10000u) != 0u;
+        abTsc = __rdtsc();
+    }
     static std::unique_ptr<vu1rec::Ctx> s_ctx(new vu1rec::Ctx());
     vu1rec::Ctx &c = *s_ctx;
     static CmpSnapshot s_before;
@@ -1034,7 +1049,8 @@ bool VU1Interpreter::runRecompiled(uint8_t *vuCode, uint8_t *vuData, uint32_t da
         if (bits(a.i) != bits(m_state.i)) add("i", 0, bits(a.i), bits(m_state.i));
         if (a.r != m_state.r) add("r", 0, a.r, m_state.r);
         if (a.mac != m_state.mac) add("mac", 0, a.mac, m_state.mac);
-        if (a.status != m_state.status) add("status", 0, a.status, m_state.status);
+        if ((a.status ^ m_state.status) & 0x3Fu) add( // SFN (20-12): los bits acumulados no los llevan los lotes nativos (nadie los lee)
+            "status", 0, a.status, m_state.status);
         if (a.clip != m_state.clip) add("clip", 0, a.clip, m_state.clip);
         if (a.pc != m_state.pc) add("pc", 0, a.pc, m_state.pc);
         if (a.stoppedByD != m_state.stoppedByD || a.stoppedByT != m_state.stoppedByT) add("parada", 0, a.stoppedByD, m_state.stoppedByD);
@@ -1069,6 +1085,24 @@ bool VU1Interpreter::runRecompiled(uint8_t *vuCode, uint8_t *vuData, uint32_t da
         for (const auto &p : s_c2Viejo)
             memory->submitGifPacket(GifPathId::Path1, p.data(), static_cast<uint32_t>(p.size()));
         s_c2Viejo.clear();
+    }
+    if (s_lotesAb)
+    {
+        static uint64_t s_t[2], s_n[2];
+        static uint32_t s_cuenta = 0;
+        const int cual = vu1rec::g_vuLotes ? 1 : 0;
+        const uint64_t dt = __rdtsc() - abTsc;
+        if (dt < 2000000u) // sin los que pillan un cambio de hilo
+        {
+            s_t[cual] += dt;
+            ++s_n[cual];
+        }
+        if ((++s_cuenta & 0x3FFFFu) == 0u)
+        {
+            std::fprintf(stderr, "[sfn:lotes_ab] sin=%.0f con=%.0f ticks por programa (%llu + %llu programas)\n", double(s_t[0]) / std::max<uint64_t>(1, s_n[0]),
+                         double(s_t[1]) / std::max<uint64_t>(1, s_n[1]), static_cast<unsigned long long>(s_n[0]), static_cast<unsigned long long>(s_n[1]));
+            s_t[0] = s_t[1] = s_n[0] = s_n[1] = 0;
+        }
     }
     ++g_sfnVu1RecRuns;
     // (cada 1M ejecuciones; antes cada 8192 y llenaba el log)

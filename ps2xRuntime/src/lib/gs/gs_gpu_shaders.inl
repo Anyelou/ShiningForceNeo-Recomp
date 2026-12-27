@@ -740,12 +740,25 @@ uvec4 ponerZ(uvec4 v, int k, uint z) { v[k] = z; return v; }
 uint tomarZ(uvec4 v, int k) { return v[k]; }
 #endif
 
+// SFN (27-12, haces de luz del bosque): a que triangulo le toca una submuestra que cae justo en la arista que comparte con
+// otro. El margen eps la daba a los dos, y en lo translucido se sumaba dos veces: filas de puntos claros. Aqui la arista
+// i-j se evalua siempre en el mismo orden de vertices, asi que los dos triangulos ven el mismo numero con signo
+// contrario y la submuestra es de uno solo, sin huecos ni dobles (el cero exacto se reparte por el sentido).
+bool ladoDentro(float xi, float yi, float xj, float yj, float px, float py, float giro)
+{
+    bool orden = xi < xj || (xi == xj && yi < yj);
+    precise float e = orden ? (yi - yj) * (px - xj) + (xj - xi) * (py - yj) : (yj - yi) * (px - xi) + (xi - xj) * (py - yi);
+    float s = orden ? giro : -giro;
+    return e * s > 0.0 || (e == 0.0 && s > 0.0);
+}
+
 // DrawTriangle (cuerpo del bucle por pixel), en el bloque de submuestras que empieza en sx0, sy0
 void pixelTriangulo(uint b, int x, int y, int sx0, int sy0)
 {
     float fx0 = PF(b, 33u), fy0 = PF(b, 34u), fx1 = PF(b, 35u), fy1 = PF(b, 36u), fx2 = PF(b, 37u), fy2 = PF(b, 38u);
     float winding = PF(b, 39u), invAbs = PF(b, 40u);
     const float eps = 1.0e-4;
+    bool justa = ESC > 1 && (P(b, 0u) & (1u << 14)) != 0u; // translucido: cada submuestra, de un solo triangulo
     uint mascara = 0u;
     uvec4 zs = uvec4(0u);
     float w0 = 0.0, w1 = 0.0, w2 = 0.0;
@@ -756,7 +769,12 @@ void pixelTriangulo(uint b, int x, int y, int sx0, int sy0)
         precise float a0 = (fma(fy1 - fy2, px - fx2, (fx2 - fx1) * (py - fy2)) * winding) * invAbs;
         precise float a1 = (fma(fy2 - fy0, px - fx2, (fx0 - fx2) * (py - fy2)) * winding) * invAbs;
         precise float a2 = 1.0 - a0 - a1;
-        if (a0 < -eps || a1 < -eps || a2 < -eps)
+        float am = min(min(a0, a1), a2);
+        if (am < -eps)
+            continue;
+        // Solo al borde de la arista (dentro del margen) hace falta la cuenta exacta: hacerla en todas costaba un 25 % de fps.
+        if (justa && am < eps && !(ladoDentro(fx1, fy1, fx2, fy2, px, py, winding) && ladoDentro(fx2, fy2, fx0, fy0, px, py, winding) &&
+                                   ladoDentro(fx0, fy0, fx1, fy1, px, py, winding)))
             continue;
         if (!gBitsOk)
             prepararBits(b, x, y); // primera submuestra cubierta: direcciones de color y Z de este pixel
@@ -860,6 +878,20 @@ void pixelSprite(uint b, int x, int y, int sx0, int sy0)
         precise float tvf = fma(v1f - v0f, ty, v0f);
         precise float tx = divExacta(float(x - ux0) + (float(sx0) + 0.5 * float(SOMB)) / float(ESC), sw);
         precise float tuf = fma(u1f - u0f, tx, u0f);
+        // SFN (27-12, sfnSpriteCentros): el filtro no pasa de los texeles del rectangulo (la lamina tiene otros dibujos al lado).
+        if (ESC > 1 && (fl & (3u << 12)) != 0u)
+        {
+            // En las laminas grandes mejoradas el borde de cada dibujo trae un resto del vecino (raya sobre el anillo de las
+            // armas): no se leen los tres cuartos de texel de fuera. Los retratos (piezas de 64x64 cortadas exactas) se leen enteros.
+            uint thd = P(b, 47u);
+            float m = 0.5;
+            if (thd != 0u)
+                m = (PI(b, 21u) > 64 || PI(b, 22u) > 64) ? 0.75 : 0.125 * float(1u << ((thd >> 28) & 3u));
+            if ((fl & (1u << 12)) != 0u)
+                tuf = clamp(tuf, min(u0f, u1f) + m, max(u0f, u1f) - m);
+            if ((fl & (1u << 13)) != 0u)
+                tvf = clamp(tvf, min(v0f, v1f) + m, max(v0f, v1f) - m);
+        }
         // Una sola llamada a muestrear (cada llamada es una copia mas del codigo de texturas al compilar).
         float ms = 0.0, mt = 0.0;
         uint mu = 0u, mv = 0u;

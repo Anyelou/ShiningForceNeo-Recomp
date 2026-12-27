@@ -29,6 +29,8 @@
 
 namespace vu1rec
 {
+    extern bool g_vuLotes;
+    extern uint64_t g_lotesN[5][2], g_lotesNo[8];
 #ifndef BANCO_SIN_NUEVO
     extern const ProgramEntry kPrograms2[];
     extern const uint32_t kProgramCount2;
@@ -328,7 +330,8 @@ namespace
         if (bits(a.st.i) != bits(b.st.i)) add("i", 0, bits(a.st.i), bits(b.st.i));
         if (a.st.r != b.st.r) add("r", 0, a.st.r, b.st.r);
         if (a.st.mac != b.st.mac) add("mac", 0, a.st.mac, b.st.mac);
-        if (a.st.status != b.st.status) add("status", 0, a.st.status, b.st.status);
+        if ((a.st.status ^ b.st.status) & 0x3Fu) // SFN (20-12): los bits acumulados no los llevan los lotes (nadie los lee)
+             add("status", 0, a.st.status, b.st.status);
         if (a.st.clip != b.st.clip) add("clip", 0, a.st.clip, b.st.clip);
         if (a.st.pc != b.st.pc) add("pc", 0, a.st.pc, b.st.pc);
         if (a.st.stoppedByD != b.st.stoppedByD || a.st.stoppedByT != b.st.stoppedByT) add("parada", 0, a.st.stoppedByD, b.st.stoppedByD);
@@ -370,6 +373,7 @@ int main(int argc, char **argv)
     // Mismo modo de coma flotante que el hilo del VU1 (ps2_memory.cpp): redondeo hacia cero, FTZ y DAZ.
     _mm_setcsr((_mm_getcsr() & ~0x6000u) | 0x6000u | 0x8040u);
     vu1rec::g_vuDaz = true;
+    vu1rec::g_vuLotes = std::getenv("BANCO_SIN_LOTES") == nullptr;
 
     FILE *f = std::fopen(argv[1], "rb");
     if (!f)
@@ -447,6 +451,7 @@ int main(int argc, char **argv)
         }
     }
 
+    const bool conLotes = vu1rec::g_vuLotes;
     Resultado ra, rb;
     std::vector<uint8_t> ma, mb;
     uint64_t tv = 0, tn = 0, ciclosVU = 0, interp = 0, malos = 0;
@@ -475,7 +480,9 @@ int main(int argc, char **argv)
                 continue;
             if (modo != "nuevo")
             {
-                ejecutar(p, 0, ra, ma);
+                vu1rec::g_vuLotes = false;
+                ejecutar(p, modo == "lotes" ? 1 : 0, ra, ma); // "lotes": rec2 sin y con bucles nativos, alternando
+                vu1rec::g_vuLotes = conLotes;
                 if (ra.interprete)
                 {
                     if (rep == 0)
@@ -509,7 +516,7 @@ int main(int argc, char **argv)
                     ++nPorPc[pc0];
                 }
             }
-            if (modo == "ambos" && rep == 0)
+            if ((modo == "ambos" || modo == "lotes") && rep == 0)
             {
                 const std::string d = diferencias(ra, ma, rb, mb);
                 if (!d.empty())
@@ -527,6 +534,15 @@ int main(int argc, char **argv)
         muestreo.join();
         informePerfil();
     }
+    {
+        static const char *const nombres[5] = {"", "color", "luz", "dos huesos", "un hueso"};
+        for (int l = 1; l < 5; ++l)
+            if (vu1rec::g_lotesN[l][0])
+                std::printf("lote %s: %.0f veces y %.0f vertices por pasada\n", nombres[l], double(vu1rec::g_lotesN[l][0]) / std::max(reps, 1), double(vu1rec::g_lotesN[l][1]) / std::max(reps, 1));
+    }
+    std::printf("lotes no hechos (todas las pasadas): zona %llu, registros %llu, constantes %llu, paquete saliendo %llu, infinitos %llu, hueso %llu\n",
+                (unsigned long long)vu1rec::g_lotesNo[0], (unsigned long long)vu1rec::g_lotesNo[1], (unsigned long long)vu1rec::g_lotesNo[2],
+                (unsigned long long)vu1rec::g_lotesNo[3], (unsigned long long)vu1rec::g_lotesNo[4], (unsigned long long)vu1rec::g_lotesNo[5]);
     std::printf("necesitan interprete: %llu; diferentes=%llu\n", (unsigned long long)interp, (unsigned long long)malos);
     const double r = reps > 0 ? reps : 1;
     std::printf("ciclos VU (1 pasada): %llu\n", (unsigned long long)ciclosVU);

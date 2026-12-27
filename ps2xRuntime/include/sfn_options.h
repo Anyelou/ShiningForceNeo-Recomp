@@ -29,6 +29,7 @@ struct SfnOpciones
     int idioma = -1;      // 0 ingles (juego\), 1 espanol (juego_es\); -1 sin elegir: espanol si existe la traduccion
     // SFN (22-11): videos de las escenas
     int videosHd = 1;      // 1: videos a 1080p de videos_hd/video_NN.mp4 si existen (independiente de "texturas")
+    int doblaje = 0;       // SFN (19-12): 0 voces inglesas, 1 japonesas (paquete voices_jp, ver sfn_voices.h)
     int subtitulos = 1;    // 1: subtitulos de videos_hd/subtitulos/<en|es>/video_NN.srt segun el idioma
 };
 
@@ -62,6 +63,8 @@ extern std::atomic<bool> g_sfnSalirPedido;
 
 // Hilo principal, con la ventana ya creada. Devuelve false si se eligio salir.
 bool sfnLanzador();
+// SFN (27-12): pantalla "Cargando" mientras `trabajo` corre en otro hilo; la ventana sigue respondiendo.
+void sfnPantallaCargando(void (*trabajo)());
 // Aplica a la ventana y al sonido las opciones actuales (tamano, pantalla completa, vsync, volumen, videos...).
 void sfnOpcionesAplicar(bool primeraVez);
 // Bucle de presentacion: teclas (F1 abre/cierra el menu, F11 pantalla completa) y dibujo de la imagen del juego con
@@ -83,5 +86,6 @@ struct SfnVideoInfo
     float aspecto = 4.0f / 3.0f;
     bool hd = false;
     double t = 0.0;
+    bool japones = false; // sonido japones (27-12): los subtitulos usan sus propios tiempos (video_NN.ja.srt)
 };
 extern bool (*g_sfnMovieInfoHook)(SfnVideoInfo *info);
